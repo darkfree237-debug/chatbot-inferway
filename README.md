@@ -7,8 +7,9 @@ la même app et le même slot Altare :
   **Cartel Standard** et **Cartel Pro**, clés saisies dans le navigateur,
   conversations locales, chat latéral indépendant, streaming et export
   Markdown. Ce mode est inchangé.
-- **Mode invité** (`/invite`) : tes amis entrent un code d’accès une fois,
-  sans inscription, sans e-mail et sans mot de passe. Ils ne voient ni les
+- **Mode invité** (`/invite`) : chaque ami peut recevoir une invitation
+  personnelle nommée, avec quota en tokens et code aléatoire utilisable une
+  seule fois, sans inscription, sans e-mail et sans mot de passe. Ils ne voient ni les
   clés API, ni les réglages propriétaire, ni ta session, ni tes
   conversations. Leurs conversations restent dans leur navigateur, dans un
   espace local séparé.
@@ -35,10 +36,10 @@ Si le mot de passe admin, le secret de session, le code invité initial ou la
 clé Standard manque, **le mode invité et le dashboard restent fermés** et le
 mode propriétaire continue de fonctionner comme avant.
 
-Après la première initialisation, le code invité est stocké sous forme hashée
-(scrypt) dans le fichier de données. Changer ensuite `CARTEL_GUEST_CODE` dans
-Altare ne remplace donc pas le code actif : utilise le dashboard pour le
-changer. De même, changer `CARTEL_SESSION_SECRET` invalide les cookies admin
+Après la première initialisation, le code commun hérité est stocké sous forme
+hashée (scrypt) dans le fichier de données. Changer ensuite
+`CARTEL_GUEST_CODE` dans Altare ne remplace donc pas le code actif : utilise
+le dashboard pour le changer ou le désactiver. De même, changer `CARTEL_SESSION_SECRET` invalide les cookies admin
 et invité existants.
 
 ## Liens à utiliser
@@ -48,6 +49,49 @@ et invité existants.
   possible.
 - Administration : **`/admin`** — ne partage jamais ce lien avec le mot de
   passe admin.
+
+## Invités nommés, code unique et quota en tokens
+
+Dans `/admin`, crée un invité avec son **nom** et son **quota en tokens**.
+Le serveur génère un code personnel aléatoire, affiché **une seule fois**
+avec bouton copier. Seul son hash scrypt est conservé : ni le code en clair,
+ni aucun secret ne sont écrits dans les données ou les logs.
+
+- Le code connecte **un seul appareil, une seule fois**. Après usage, le même
+  code est refusé sur un autre appareil ; l'appareil connecté garde sa
+  session cookie signée.
+- Si le code est perdu **avant usage**, régénère-le depuis le dashboard :
+  l'ancien code cesse immédiatement de fonctionner. Après usage, révoque
+  d'abord l'invité si tu dois lui générer un nouveau code.
+- Le quota est décompté depuis l'usage réel retourné par le service, en
+  streaming comme en non-streaming. L'invité voit en permanence tokens
+  utilisés, quota, restant et jauge dans sa barre latérale ; l'affichage se
+  met à jour après chaque réponse.
+- Le plafond de sortie d'une génération est borné par le restant. Les tokens
+  d'entrée peuvent néanmoins faire dépasser le quota sur la génération en
+  cours : elle se termine proprement, puis la génération suivante est
+  bloquée avec un message clair. Si le service ne retourne aucun usage,
+  aucun token n'est inventé ni décompté.
+- Tu peux modifier le quota à tout moment, y compris sous l'usage déjà
+  consommé : le restant devient alors zéro et les générations sont bloquées.
+- Révoquer un invité nommé coupe sa session immédiatement et marque son
+  invitation révoquée, tout en conservant nom, quota et historique dans le
+  dashboard. Sa déconnexion volontaire invalide seulement sa session ; son
+  code reste consommé.
+- Les limites de messages par jour, globale et de concurrence continuent de
+  s'appliquer en plus du quota en tokens.
+
+Compatibilité : le **code commun** existant reste activé par défaut comme
+accès générique sans quota personnel, pour ne pas casser les invités déjà
+connectés. Tu peux le désactiver dans le dashboard : les nouvelles
+connexions génériques sont alors bloquées, sans déconnecter brutalement les
+sessions déjà ouvertes. Révoque les invités concernés si tu veux aussi
+couper ces sessions.
+
+La barre latérale gauche se replie et se rouvre sur desktop comme sur
+mobile, avec état desktop mémorisé et raccourci `Ctrl+B` / `Cmd+B`. Le
+bouton Copier des blocs de code copie la source exacte, retours à la ligne
+et indentation compris, prête à coller dans VS Code.
 
 ## Limites invité par défaut
 
@@ -67,9 +111,11 @@ Le chat principal et le chat latéral invités comptent chacun comme une
 génération, et un même invité ne peut en lancer qu'une à la fois. Le plafond de tokens est forcé côté serveur, même si le
 navigateur demande davantage. Un refus de l’amont rembourse le compteur.
 
-Le maximum d’invités compte les **appareils enregistrés** non expirés. Une
-déconnexion invité, une révocation admin ou l’expiration de session libère
-une place.
+Le maximum d’invités compte les invitations personnelles non révoquées
+(en attente ou utilisées) et les appareils connectés par code commun.
+Révoquer un invité libère une place ; la déconnexion ou l’expiration d’un
+invité nommé ne libère pas sa place, car son invitation et son quota restent
+réservés.
 
 ## Dashboard admin
 
@@ -81,11 +127,13 @@ les 5 secondes :
 - générations invitées en cours ;
 - appareils enregistrés / maximum ;
 - messages invités du jour ;
-- liste des invités : identifiant court, première et dernière activité,
-  état en ligne, messages du jour et total, révocation individuelle.
+- liste des invités : nom, état du code (en attente, utilisé, révoqué),
+  quota/utilisation/restant en tokens, première et dernière activité, état
+  en ligne, messages du jour et total, modification du quota, régénération
+  avant usage et révocation individuelle.
 
 Tu peux y modifier immédiatement : activation/coupure de l’accès invité,
-nombre maximum de personnes/appareils, limites quotidiennes par invité et
+activation du code commun, nombre maximum de personnes/appareils, limites quotidiennes par invité et
 globale, tokens maximum, concurrence, durée de session, accès Standard/Pro
 autorisés et modèles autorisés (un par ligne). Tu peux aussi changer le code
 invité, révoquer tous les invités et réinitialiser l’usage du jour.
@@ -96,9 +144,11 @@ navigateur.
 
 ## Révocation et rotation
 
-- **Un appareil** : bouton « Révoquer » dans la liste des invités.
-- **Tout le monde** : « Révoquer tous les invités ». Chaque appareil devra
-  entrer à nouveau le code.
+- **Un invité** : bouton « Révoquer » dans la liste. Pour un invité nommé,
+  session et code sont coupés, quota et historique restent visibles.
+- **Tout le monde** : « Révoquer tous les invités ». Sessions coupées et
+  invitations personnelles marquées révoquées ; il faudra régénérer les
+  codes personnels pour reconnecter ces invités.
 - **Code fuité** : change le code dans le dashboard, puis révoque tous les
   invités. Changer le code seul bloque les nouvelles connexions avec l’ancien
   code, mais ne coupe pas les sessions déjà ouvertes.
@@ -128,7 +178,7 @@ navigateur.
 - Le navigateur invité n’appelle que `/api/guest/*` sur la même origine ; le
   serveur valide session, accès, modèle, messages et taille, injecte la clé
   et conserve le streaming SSE.
-- Sessions invité aléatoires stockées hashées côté serveur ; cookies
+- Sessions invité aléatoires stockéeshashées côté serveur ; cookies
   `HttpOnly`, `Secure`, `SameSite=Lax`, signés. Cookie admin distinct.
 - Code invité hashé en scrypt, comparaisons à temps constant, limitation des
   tentatives de code et de login admin par IP.
@@ -225,7 +275,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 1.5.1
+package.json              npm start / npm test, version 1.6.0
 data/                     Données admin locales, ignorées par Git
 ```
 

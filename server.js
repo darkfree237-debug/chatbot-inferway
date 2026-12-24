@@ -350,6 +350,7 @@ const GUEST_COOKIE = 'cartel_guest';
 const ADMIN_COOKIE = 'cartel_admin';
 const DEFAULT_SETTINGS = {
   guestEnabled: true,
+  sharedCodeEnabled: true,
   maxGuests: 10,
   dailyPerGuest: 30,
   dailyGlobal: 200,
@@ -402,6 +403,9 @@ function sanitizeSettings(input) {
   const merged = Object.assign(clone(DEFAULT_SETTINGS), clone(input));
   if (typeof merged.guestEnabled !== 'boolean') {
     throw new Error('L’activation invité doit être un booléen.');
+  }
+  if (typeof merged.sharedCodeEnabled !== 'boolean') {
+    throw new Error('L’activation du code commun doit être un booléen.');
   }
   merged.maxGuests = intInRange(merged.maxGuests, 1, 1000, 'Le nombre maximum d’invités');
   merged.dailyPerGuest = intInRange(merged.dailyPerGuest, 1, 10000, 'La limite quotidienne par invité');
@@ -456,7 +460,7 @@ function timingSafeTextEqual(a, b) {
 }
 function loadState() {
   const fresh = () => ({
-    version: 1,
+    version: 2,
     settings: clone(DEFAULT_SETTINGS),
     guestCodeHash: null,
     guests: [],
@@ -475,20 +479,36 @@ function loadState() {
       }
       if (Array.isArray(parsed.guests)) {
         state.guests = parsed.guests.filter((g) => g && typeof g === 'object' &&
-          typeof g.id === 'string' && typeof g.sessionHash === 'string' &&
-          Number.isFinite(g.createdAt) && Number.isFinite(g.lastSeenAt) &&
-          Number.isFinite(g.expiresAt)).map((g) => ({
-          id: g.id,
-          sessionHash: g.sessionHash,
-          createdAt: g.createdAt,
-          lastSeenAt: g.lastSeenAt,
-          expiresAt: g.expiresAt,
-          usage: g.usage && typeof g.usage === 'object'
-            ? { date: String(g.usage.date || todayKey()),
-                count: Math.max(0, Number(g.usage.count) || 0) }
-            : { date: todayKey(), count: 0 },
-          totalMessages: Math.max(0, Number(g.totalMessages) || 0),
-        }));
+          typeof g.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(g.id) &&
+          Number.isFinite(g.createdAt)).map((g) => {
+          const named = g.kind === 'named';
+          const quota = Number(g.tokenQuota);
+          const codeStatus = ['pending', 'used', 'revoked'].includes(g.codeStatus)
+            ? g.codeStatus : (named ? 'revoked' : null);
+          return {
+            id: g.id,
+            kind: named ? 'named' : 'shared',
+            name: named ? String(g.name || 'Invité').slice(0, 60) : null,
+            tokenQuota: named && Number.isInteger(quota) && quota > 0 ? quota : null,
+            tokensUsed: named ? Math.max(0, Math.floor(Number(g.tokensUsed) || 0)) : 0,
+            codeHash: named && g.codeHash && typeof g.codeHash === 'object'
+              ? g.codeHash : null,
+            codeStatus,
+            codeCreatedAt: Number.isFinite(g.codeCreatedAt) ? g.codeCreatedAt : null,
+            codeUsedAt: Number.isFinite(g.codeUsedAt) ? g.codeUsedAt : null,
+            revokedAt: Number.isFinite(g.revokedAt) ? g.revokedAt : null,
+            activatedAt: Number.isFinite(g.activatedAt) ? g.activatedAt : null,
+            sessionHash: typeof g.sessionHash === 'string' ? g.sessionHash : null,
+            createdAt: g.createdAt,
+            lastSeenAt: Number.isFinite(g.lastSeenAt) ? g.lastSeenAt : g.createdAt,
+            expiresAt: Number.isFinite(g.expiresAt) ? g.expiresAt : null,
+            usage: g.usage && typeof g.usage === 'object'
+              ? { date: String(g.usage.date || todayKey()),
+                  count: Math.max(0, Number(g.usage.count) || 0) }
+              : { date: todayKey(), count: 0 },
+            totalMessages: Math.max(0, Number(g.totalMessages) || 0),
+          };
+        });
       }
       if (parsed.usage && typeof parsed.usage === 'object') {
         state.usage = { date: String(parsed.usage.date || todayKey()),
@@ -510,7 +530,7 @@ function saveState() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   const body = JSON.stringify({
-    version: 1,
+    version: 2,
     settings: state.settings,
     guestCodeHash: state.guestCodeHash,
     guests: state.guests,
@@ -548,9 +568,60 @@ function ensureUsageDate() {
 }
 function pruneGuests() {
   const now = Date.now();
-  const before = state.guests.length;
-  state.guests = state.guests.filter((g) => g.expiresAt > now);
-  return state.guests.length !== before;
+  let changed = false;
+  state.guests = state.guests.filter((guest) => {
+    if (!guest.expiresAt || guest.expiresAt > now) return true;
+    changed = true;
+    if (guest.kind === 'named') {
+      // L'invitation nommée, son quota et son historique survivent à
+      // l'expiration de session ; seul l'appareil connecté est déconnecté.
+      guest.sessionHash = null;
+      guest.expiresAt = null;
+      return true;
+    }
+    return false;
+  });
+  return changed;
+}
+function guestOccupiesPlace(guest) {
+  return guest.kind === 'named'
+    ? guest.codeStatus !== 'revoked'
+    : Boolean(guest.sessionHash && guest.expiresAt && guest.expiresAt > Date.now());
+}
+function occupiedGuestCount() {
+  return state.guests.filter(guestOccupiesPlace).length;
+}
+function guestTokenRemaining(guest) {
+  if (!guest || guest.kind !== 'named' || !Number.isInteger(guest.tokenQuota)) return null;
+  return Math.max(0, guest.tokenQuota - Math.max(0, guest.tokensUsed || 0));
+}
+function validateGuestName(value) {
+  const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+  if (!name || name.length > 60 || containsBrand(name)) {
+    throw new Error('Le nom de l’invité doit contenir entre 1 et 60 caractères.');
+  }
+  return name;
+}
+function validateTokenQuota(value) {
+  const quota = Number(value);
+  if (!Number.isInteger(quota) || quota < 1 || quota > 100000000) {
+    throw new Error('Le quota doit être un entier entre 1 et 100 000 000 tokens.');
+  }
+  return quota;
+}
+function generateInvitationCode(guest) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(16);
+  const raw = [...bytes].map((byte) => alphabet[byte % alphabet.length]).join('');
+  const groups = raw.match(/.{1,4}/g).join('-');
+  return 'CARTEL-' + guest.id.slice(0, 8).toUpperCase() + '-' + groups;
+}
+function namedGuestFromCode(code) {
+  const match = /^CARTEL-([A-Za-z0-9]{8})-([A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4}){3})$/i.exec(code);
+  if (!match) return null;
+  const prefix = match[1].toLowerCase();
+  return state.guests.find((guest) => guest.kind === 'named' &&
+    guest.id.slice(0, 8).toLowerCase() === prefix) || null;
 }
 function refreshState() {
   const changed = ensureUsageDate() || pruneGuests();
@@ -618,7 +689,8 @@ function guestFromRequest(req) {
   const [id, token, signature] = parts;
   if (!timingSafeTextEqual(signature, signValue(id + '.' + token))) return null;
   const guest = state.guests.find((g) => g.id === id);
-  if (!guest || guest.expiresAt <= Date.now()) return null;
+  if (!guest || !guest.sessionHash || !guest.expiresAt || guest.expiresAt <= Date.now()) return null;
+  if (guest.kind === 'named' && guest.codeStatus === 'revoked') return null;
   if (!timingSafeTextEqual(guest.sessionHash, sessionHash(token))) return null;
   return guest;
 }
@@ -668,6 +740,7 @@ function configBooleans() {
 function publicGuestSettings() {
   return {
     guestEnabled: state.settings.guestEnabled,
+    sharedCodeEnabled: state.settings.sharedCodeEnabled,
     allowedAccess: clone(state.settings.allowedAccess),
     allowedModels: state.settings.allowedModels.slice(),
     maxOutputTokens: state.settings.maxOutputTokens,
@@ -677,13 +750,28 @@ function publicGuestSettings() {
 }
 function guestSummary(guest) {
   const now = Date.now();
+  const remaining = guestTokenRemaining(guest);
   return {
     id: guest.id,
     shortId: guest.id.slice(0, 8),
+    kind: guest.kind || 'shared',
+    name: guest.kind === 'named' ? guest.name : null,
+    codeStatus: guest.kind === 'named' ? guest.codeStatus : null,
+    codeCreatedAt: guest.codeCreatedAt || null,
+    codeUsedAt: guest.codeUsedAt || null,
+    revokedAt: guest.revokedAt || null,
+    activatedAt: guest.activatedAt || null,
+    tokenQuota: guest.kind === 'named' ? guest.tokenQuota : null,
+    tokensUsed: guest.kind === 'named' ? guest.tokensUsed : null,
+    tokensRemaining: remaining,
+    tokenQuotaPercent: guest.kind === 'named' && guest.tokenQuota
+      ? Math.min(100, Math.round((guest.tokensUsed / guest.tokenQuota) * 1000) / 10)
+      : null,
+    hasSession: Boolean(guest.sessionHash && guest.expiresAt && guest.expiresAt > now),
     createdAt: guest.createdAt,
     lastSeenAt: guest.lastSeenAt,
     expiresAt: guest.expiresAt,
-    online: now - guest.lastSeenAt < 45000,
+    online: Boolean(guest.sessionHash) && now - guest.lastSeenAt < 45000,
     messagesToday: guest.usage.date === todayKey() ? guest.usage.count : 0,
     totalMessages: guest.totalMessages,
     generating: activeGuestGenerations.has(guest.id),
@@ -697,7 +785,8 @@ function statsPayload() {
     now: Date.now(),
     online: guests.filter((g) => g.online).length,
     activeGenerations,
-    registeredGuests: guests.length,
+    registeredGuests: occupiedGuestCount(),
+    totalGuestRecords: guests.length,
     maxGuests: state.settings.maxGuests,
     messagesToday: state.usage.date === todayKey() ? state.usage.count : 0,
     settings: clone(state.settings),
@@ -897,23 +986,108 @@ async function handleGuest(req, res, pathname) {
     const body = await readJson(req, res, 16 * 1024);
     if (!body) return;
     const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const currentGuest = guestFromRequest(req);
+    const namedGuest = code && code.length <= 128 ? namedGuestFromCode(code) : null;
+
+    // Invitation personnelle : le code contient l'identifiant court de
+    // l'invité, ce qui permet de vérifier un seul hash scrypt. Il est
+    // consommé atomiquement à la première connexion réussie.
+    if (namedGuest && verifyGuestCode(code, namedGuest.codeHash)) {
+      if (namedGuest.codeStatus === 'revoked') {
+        recordLoginFailure(req, 'guest');
+        return sendJsonError(res, 403,
+          'Cette invitation a été révoquée. Demande un nouveau code à l’administrateur.',
+          'guest_invitation_revoked');
+      }
+      if (namedGuest.codeStatus === 'used') {
+        if (currentGuest && currentGuest.id === namedGuest.id) {
+          clearLoginFailures(req, 'guest');
+          namedGuest.lastSeenAt = Date.now();
+          try { saveState(); } catch { /* session déjà valide en mémoire */ }
+          notifyAdmin();
+          return sendJson(res, 200, {
+            authenticated: true,
+            guest: guestSummary(namedGuest),
+            settings: publicGuestSettings(),
+          });
+        }
+        recordLoginFailure(req, 'guest');
+        return sendJsonError(res, 403,
+          'Ce code d’invitation a déjà été utilisé. Il ne peut pas connecter un autre appareil.',
+          'guest_invitation_used');
+      }
+      if (namedGuest.codeStatus !== 'pending') {
+        recordLoginFailure(req, 'guest');
+        return sendJsonError(res, 401, 'Code d’accès incorrect.', 'guest_bad_code');
+      }
+      clearLoginFailures(req, 'guest');
+      const now = Date.now();
+      const token = crypto.randomBytes(32).toString('base64url');
+      const previous = {
+        codeStatus: namedGuest.codeStatus,
+        codeUsedAt: namedGuest.codeUsedAt,
+        activatedAt: namedGuest.activatedAt,
+        sessionHash: namedGuest.sessionHash,
+        expiresAt: namedGuest.expiresAt,
+        lastSeenAt: namedGuest.lastSeenAt,
+      };
+      namedGuest.codeStatus = 'used';
+      namedGuest.codeUsedAt = now;
+      namedGuest.activatedAt = now;
+      namedGuest.sessionHash = sessionHash(token);
+      namedGuest.expiresAt = now + state.settings.sessionDays * 24 * 60 * 60 * 1000;
+      namedGuest.lastSeenAt = now;
+      try { saveState(); } catch {
+        Object.assign(namedGuest, previous);
+        return sendJsonError(res, 500, 'Impossible d’enregistrer la session invité.', 'server_error');
+      }
+      const value = namedGuest.id + '.' + token;
+      notifyAdmin();
+      return sendJson(res, 200, {
+        authenticated: true,
+        guest: guestSummary(namedGuest),
+        settings: publicGuestSettings(),
+      }, { 'Set-Cookie': cookieHeader(GUEST_COOKIE,
+        value + '.' + signValue(value), state.settings.sessionDays * 24 * 60 * 60) });
+    }
+
+    // Compatibilité v9/v10 : le code commun reste un accès générique
+    // distinct, activé par défaut et désactivable au dashboard. Désactiver
+    // le code commun bloque les nouvelles connexions génériques, sans
+    // déconnecter brutalement les sessions déjà ouvertes.
     if (!code || code.length > 128 || !verifyGuestCode(code, state.guestCodeHash)) {
       recordLoginFailure(req, 'guest');
       return sendJsonError(res, 401, 'Code d’accès incorrect.', 'guest_bad_code');
     }
+    if (!state.settings.sharedCodeEnabled) {
+      recordLoginFailure(req, 'guest');
+      return sendJsonError(res, 403,
+        'Le code commun est désactivé. Utilise ton code d’invitation personnel.',
+        'guest_shared_code_disabled');
+    }
     clearLoginFailures(req, 'guest');
-    let guest = guestFromRequest(req);
+    let guest = currentGuest;
     let setCookie = null;
     if (!guest) {
-      if (state.guests.length >= state.settings.maxGuests) {
+      if (occupiedGuestCount() >= state.settings.maxGuests) {
         return sendJsonError(res, 403,
-          'Le nombre maximum d’appareils invités est atteint. Demande à l’administrateur de libérer une place.',
+          'Le nombre maximum d’invités est atteint. Demande à l’administrateur de libérer une place.',
           'guest_full');
       }
       const now = Date.now();
       const token = crypto.randomBytes(32).toString('base64url');
       guest = {
         id: crypto.randomBytes(6).toString('hex'),
+        kind: 'shared',
+        name: null,
+        tokenQuota: null,
+        tokensUsed: 0,
+        codeHash: null,
+        codeStatus: null,
+        codeCreatedAt: null,
+        codeUsedAt: null,
+        revokedAt: null,
+        activatedAt: now,
         sessionHash: sessionHash(token),
         createdAt: now,
         lastSeenAt: now,
@@ -953,7 +1127,14 @@ async function handleGuest(req, res, pathname) {
     req.resume();
     const guest = guestReady() ? guestFromRequest(req) : null;
     if (guest) {
-      state.guests = state.guests.filter((g) => g.id !== guest.id);
+      if (guest.kind === 'named') {
+        // Déconnexion = session invalidée seulement. Le code reste consommé,
+        // le quota et l'historique restent attachés à l'invité nommé.
+        guest.sessionHash = null;
+        guest.expiresAt = null;
+      } else {
+        state.guests = state.guests.filter((g) => g.id !== guest.id);
+      }
       try { saveState(); } catch { /* cookie effacé dans tous les cas */ }
       notifyAdmin();
     }
@@ -1058,6 +1239,12 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
     }
     refreshState();
+    const tokensRemaining = guestTokenRemaining(guest);
+    if (tokensRemaining !== null && tokensRemaining <= 0) {
+      return sendJsonError(res, 429,
+        'Ton quota de tokens est épuisé. Demande à l’administrateur de l’augmenter.',
+        'guest_token_quota_exhausted');
+    }
     if (guest.usage.count >= state.settings.dailyPerGuest) {
       return sendJsonError(res, 429,
         'Limite quotidienne atteinte pour cet appareil invité. Réessaie demain.',
@@ -1083,9 +1270,14 @@ async function handleGuest(req, res, pathname) {
       model: body.model,
       messages,
       stream: body.stream !== false,
-      max_tokens: Number.isInteger(requestedTokens) && requestedTokens > 0
-        ? Math.min(requestedTokens, state.settings.maxOutputTokens)
-        : state.settings.maxOutputTokens,
+      // Le plafond de sortie est aussi borné par le restant du quota.
+      // Les tokens d'entrée peuvent encore faire dépasser le quota sur la
+      // génération en cours : elle se termine, puis la suivante est bloquée.
+      max_tokens: Math.max(1, Math.min(
+        Number.isInteger(requestedTokens) && requestedTokens > 0
+          ? requestedTokens : state.settings.maxOutputTokens,
+        state.settings.maxOutputTokens,
+        tokensRemaining === null ? state.settings.maxOutputTokens : tokensRemaining)),
     };
     if (typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
       payload.temperature = Math.min(2, Math.max(0, body.temperature));
@@ -1107,15 +1299,36 @@ async function handleGuest(req, res, pathname) {
 
     let finished = false;
     let upstreamAccepted = false;
+    let reportedUsageTokens = 0;
+    const noteUsage = (usage) => {
+      if (!usage || typeof usage !== 'object') return;
+      const total = Number(usage.total_tokens);
+      const prompt = Number(usage.prompt_tokens);
+      const completion = Number(usage.completion_tokens);
+      const value = Number.isFinite(total) && total > 0 ? total
+        : (Number.isFinite(prompt) ? prompt : 0) +
+          (Number.isFinite(completion) ? completion : 0);
+      if (value > reportedUsageTokens) reportedUsageTokens = Math.floor(value);
+    };
     const finish = (refund) => {
       if (finished) return;
       finished = true;
       activeGenerations = Math.max(0, activeGenerations - 1);
       activeGuestGenerations.delete(guest.id);
+      let changed = false;
       if (refund && !upstreamAccepted) {
         guest.usage.count = Math.max(0, guest.usage.count - 1);
         guest.totalMessages = Math.max(0, guest.totalMessages - 1);
         state.usage.count = Math.max(0, state.usage.count - 1);
+        changed = true;
+      } else if (upstreamAccepted && guest.kind === 'named' && reportedUsageTokens > 0) {
+        // Décompte une seule fois, depuis l'usage réel retourné par
+        // l'amont. Sans usage retourné, aucun token n'est inventé.
+        guest.tokensUsed = Math.max(0, guest.tokensUsed || 0) + reportedUsageTokens;
+        guest.lastSeenAt = Date.now();
+        changed = true;
+      }
+      if (changed) {
         try { saveState(); } catch { /* compteurs conservés en mémoire */ }
       }
       notifyAdmin();
@@ -1153,8 +1366,37 @@ async function handleGuest(req, res, pathname) {
           'Cache-Control': 'no-store',
           'X-Accel-Buffering': 'no',
         }));
-        upstreamRes.pipe(res);
-        upstreamRes.on('end', () => finish(false));
+        // Relais en flux avec lecture des lignes SSE pour capter l'usage
+        // final sans retarder ni modifier les chunks envoyés au navigateur.
+        let pending = '';
+        const decoder = new TextDecoder();
+        const scan = (text) => {
+          pending += text;
+          const lines = pending.split(/\r?\n/);
+          pending = lines.pop() || '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const data = trimmed.slice(5).trim();
+            if (!data || data === '[DONE]') continue;
+            try { noteUsage(JSON.parse(data).usage); } catch { /* chunk non JSON ignoré */ }
+          }
+        };
+        upstreamRes.on('data', (chunk) => {
+          scan(decoder.decode(chunk, { stream: true }));
+          if (!res.destroyed) res.write(chunk);
+        });
+        upstreamRes.on('end', () => {
+          scan(decoder.decode());
+          if (pending.trim().startsWith('data:')) {
+            const data = pending.trim().slice(5).trim();
+            if (data && data !== '[DONE]') {
+              try { noteUsage(JSON.parse(data).usage); } catch { /* ignoré */ }
+            }
+          }
+          finish(false);
+          if (!res.destroyed) res.end();
+        });
         upstreamRes.on('error', () => { finish(false); res.destroy(); });
         return;
       }
@@ -1165,8 +1407,10 @@ async function handleGuest(req, res, pathname) {
         if (size <= 4 * 1024 * 1024) chunks.push(chunk);
       });
       upstreamRes.on('end', () => {
+        const rawText = Buffer.concat(chunks).toString('utf8');
+        try { noteUsage(JSON.parse(rawText).usage); } catch { /* réponse non JSON */ }
         finish(false);
-        const text = scrubSecretsAndBrands(Buffer.concat(chunks).toString('utf8'));
+        const text = scrubSecretsAndBrands(rawText);
         send(res, 200, text,
           upType.includes('application/json')
             ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
@@ -1286,11 +1530,13 @@ async function handleAdmin(req, res, pathname) {
   const mutationPaths = [
     '/api/admin/settings',
     '/api/admin/guest-code',
+    '/api/admin/guests',
     '/api/admin/guests/revoke-all',
     '/api/admin/usage/reset',
   ];
-  const revokeMatch = /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(pathname);
-  if (!mutationPaths.includes(pathname) && !revokeMatch) {
+  const guestActionMatch =
+    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|regenerate-code|quota)$/.exec(pathname);
+  if (!mutationPaths.includes(pathname) && !guestActionMatch) {
     req.resume();
     return sendJsonError(res, 404, 'Introuvable.', 'not_found');
   }
@@ -1330,7 +1576,7 @@ async function handleAdmin(req, res, pathname) {
     const code = typeof body.code === 'string' ? body.code.trim() : '';
     if (code.length < 8 || code.length > 128) {
       return sendJsonError(res, 400,
-        'Le nouveau code invité doit contenir entre 8 et 128 caractères.', 'invalid_guest_code');
+        'Le nouveau code commun doit contenir entre 8 et 128 caractères.', 'invalid_guest_code');
     }
     const previous = state.guestCodeHash;
     state.guestCodeHash = hashGuestCode(code);
@@ -1339,16 +1585,146 @@ async function handleAdmin(req, res, pathname) {
       return sendJsonError(res, 500, 'Impossible d’enregistrer le nouveau code.', 'server_error');
     }
     notifyAdmin();
-    return sendJson(res, 200, { ok: true, message: 'Code invité mis à jour.' });
+    return sendJson(res, 200, { ok: true, message: 'Code commun mis à jour.' });
   }
 
-  req.resume();
-  if (revokeMatch) {
-    const id = revokeMatch[1];
-    const before = state.guests.length;
-    state.guests = state.guests.filter((g) => g.id !== id);
-    if (state.guests.length === before) {
+  if (pathname === '/api/admin/guests') {
+    const body = await readJson(req, res, 16 * 1024);
+    if (!body) return;
+    let name;
+    let tokenQuota;
+    try {
+      name = validateGuestName(body.name);
+      tokenQuota = validateTokenQuota(body.tokenQuota);
+    } catch (err) {
+      return sendJsonError(res, 400, err.message || 'Invitation invalide.', 'invalid_guest_invitation');
+    }
+    refreshState();
+    if (occupiedGuestCount() >= state.settings.maxGuests) {
+      return sendJsonError(res, 403,
+        'Le nombre maximum d’invités est atteint. Augmente la limite ou révoque un invité.',
+        'guest_full');
+    }
+    const now = Date.now();
+    let guestId = crypto.randomBytes(6).toString('hex');
+    while (state.guests.some((g) => g.id.slice(0, 8) === guestId.slice(0, 8))) {
+      guestId = crypto.randomBytes(6).toString('hex');
+    }
+    const guest = {
+      id: guestId,
+      kind: 'named',
+      name,
+      tokenQuota,
+      tokensUsed: 0,
+      codeHash: null,
+      codeStatus: 'pending',
+      codeCreatedAt: now,
+      codeUsedAt: null,
+      revokedAt: null,
+      activatedAt: null,
+      sessionHash: null,
+      createdAt: now,
+      lastSeenAt: now,
+      expiresAt: null,
+      usage: { date: todayKey(), count: 0 },
+      totalMessages: 0,
+    };
+    const invitationCode = generateInvitationCode(guest);
+    guest.codeHash = hashGuestCode(invitationCode);
+    state.guests.push(guest);
+    try { saveState(); } catch {
+      state.guests = state.guests.filter((g) => g !== guest);
+      return sendJsonError(res, 500, 'Impossible d’enregistrer l’invitation.', 'server_error');
+    }
+    notifyAdmin();
+    // Le code en clair n'est renvoyé qu'ici, une seule fois. Seul son hash
+    // scrypt est persisté ; il n'est jamais journalisé.
+    return sendJson(res, 201, {
+      guest: guestSummary(guest),
+      invitationCode,
+      stats: statsPayload(),
+    });
+  }
+
+  if (guestActionMatch) {
+    const id = guestActionMatch[1];
+    const action = guestActionMatch[2];
+    const guest = state.guests.find((g) => g.id === id);
+    if (!guest) {
+      req.resume();
       return sendJsonError(res, 404, 'Invité introuvable.', 'guest_not_found');
+    }
+
+    if (action === 'quota') {
+      const body = await readJson(req, res, 16 * 1024);
+      if (!body) return;
+      if (guest.kind !== 'named') {
+        return sendJsonError(res, 400,
+          'Le quota en tokens concerne uniquement les invités nommés.', 'guest_quota_not_applicable');
+      }
+      let tokenQuota;
+      try { tokenQuota = validateTokenQuota(body.tokenQuota); } catch (err) {
+        return sendJsonError(res, 400, err.message, 'invalid_token_quota');
+      }
+      const previous = guest.tokenQuota;
+      guest.tokenQuota = tokenQuota;
+      try { saveState(); } catch {
+        guest.tokenQuota = previous;
+        return sendJsonError(res, 500, 'Impossible d’enregistrer le quota.', 'server_error');
+      }
+      notifyAdmin();
+      return sendJson(res, 200, statsPayload());
+    }
+
+    req.resume();
+    if (action === 'regenerate-code') {
+      if (guest.kind !== 'named') {
+        return sendJsonError(res, 400,
+          'Seul un invité nommé possède un code personnel.', 'guest_invitation_not_applicable');
+      }
+      if (guest.codeStatus === 'used') {
+        return sendJsonError(res, 409,
+          'Ce code a déjà été utilisé. Révoque l’invité puis régénère un code pour le reconnecter.',
+          'guest_invitation_already_used');
+      }
+      const previous = {
+        codeHash: guest.codeHash,
+        codeStatus: guest.codeStatus,
+        codeCreatedAt: guest.codeCreatedAt,
+        codeUsedAt: guest.codeUsedAt,
+        revokedAt: guest.revokedAt,
+        sessionHash: guest.sessionHash,
+        expiresAt: guest.expiresAt,
+      };
+      const invitationCode = generateInvitationCode(guest);
+      guest.codeHash = hashGuestCode(invitationCode);
+      guest.codeStatus = 'pending';
+      guest.codeCreatedAt = Date.now();
+      guest.codeUsedAt = null;
+      guest.revokedAt = null;
+      guest.sessionHash = null;
+      guest.expiresAt = null;
+      try { saveState(); } catch {
+        Object.assign(guest, previous);
+        return sendJsonError(res, 500, 'Impossible d’enregistrer le nouveau code.', 'server_error');
+      }
+      notifyAdmin();
+      return sendJson(res, 200, {
+        guest: guestSummary(guest),
+        invitationCode,
+        stats: statsPayload(),
+      });
+    }
+
+    // Révocation : session coupée immédiatement. Un invité nommé reste
+    // visible avec son quota et son historique, code marqué révoqué.
+    if (guest.kind === 'named') {
+      guest.codeStatus = 'revoked';
+      guest.revokedAt = Date.now();
+      guest.sessionHash = null;
+      guest.expiresAt = null;
+    } else {
+      state.guests = state.guests.filter((g) => g.id !== id);
     }
     try { saveState(); } catch {
       return sendJsonError(res, 500, 'Impossible d’enregistrer la révocation.', 'server_error');
@@ -1356,8 +1732,17 @@ async function handleAdmin(req, res, pathname) {
     notifyAdmin();
     return sendJson(res, 200, statsPayload());
   }
+
+  req.resume();
   if (pathname === '/api/admin/guests/revoke-all') {
-    state.guests = [];
+    state.guests = state.guests.filter((guest) => guest.kind === 'named')
+      .map((guest) => {
+        guest.codeStatus = 'revoked';
+        guest.revokedAt = Date.now();
+        guest.sessionHash = null;
+        guest.expiresAt = null;
+        return guest;
+      });
     try { saveState(); } catch {
       return sendJsonError(res, 500, 'Impossible d’enregistrer la révocation.', 'server_error');
     }
@@ -1414,7 +1799,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '1.5.1',
+        version: '1.6.0',
         guestConfigured: guestReady(),
         adminConfigured: ADMIN_CONFIGURED && !state.dataError,
       }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
