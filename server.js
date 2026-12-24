@@ -95,7 +95,10 @@ const server = http.createServer((req, res) => {
       }
       const ext = path.extname(filePath).toLowerCase();
       const type = MIME[ext] || 'application/octet-stream';
-      const cache = ext === '.html' ? 'no-cache' : 'public, max-age=3600';
+      // CSS/JS/HTML toujours revalidés : un déploiement ne doit jamais
+      // mélanger nouveau HTML et ancien CSS/JS dans le cache du navigateur.
+      const cache = (ext === '.html' || ext === '.css' || ext === '.js')
+        ? 'no-cache' : 'public, max-age=3600';
       res.writeHead(200, Object.assign({}, securityHeaders(), {
         'Content-Type': type,
         'Content-Length': st.size,
