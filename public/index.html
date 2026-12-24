@@ -4,40 +4,53 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>Chatbot Inferway — tous les modèles IA</title>
-<meta name="description" content="Chatbot utilisant l'API Inferway : sélection entre tous les modèles IA disponibles avec ta propre clé API.">
+<title>Cartel AI — chat multi-modèles</title>
+<meta name="description" content="Cartel AI : chat multi-modèles utilisant l'API Inferway, sélection entre tous les modèles IA disponibles avec ta propre clé API.">
 <link rel="stylesheet" href="/styles.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%236d5cff'/%3E%3Ccircle cx='50' cy='50' r='18' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M78 22 L38 22 L22 50 L38 78 L78 78 L64 62 L44 62 L36 50 L44 38 L64 38 Z' fill='%23e5484d'/%3E%3C/svg%3E">
 </head>
 <body>
 <div id="app">
+  <!-- Colonne gauche : conversations -->
   <aside id="sidebar" aria-label="Conversations">
     <div class="side-head">
-      <div class="brand"><span class="orb" aria-hidden="true"></span><div><strong>Inferway</strong><small>Chatbot multi-modèles</small></div></div>
+      <div class="brand">
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></span>
+        <div><strong>Cartel AI</strong><small>Chat multi-modèles</small></div>
+      </div>
       <button id="btn-close-sidebar" class="icon-btn only-mobile" aria-label="Fermer le menu">✕</button>
     </div>
-    <button id="btn-new" class="btn-primary">＋ Nouvelle conversation</button>
-    <label class="search-box"><span aria-hidden="true">⌕</span><input id="conv-search" type="search" placeholder="Rechercher une conversation…" aria-label="Rechercher une conversation"></label>
+    <button id="btn-new" class="btn-new"><span class="plus" aria-hidden="true">+</span> Nouvelle conversation
+      <span class="kbd" aria-hidden="true"><kbd>Ctrl</kbd><kbd>N</kbd></span></button>
+    <label class="search-box"><span aria-hidden="true">⌕</span>
+      <input id="conv-search" type="search" placeholder="Rechercher…" aria-label="Rechercher une conversation"></label>
     <nav id="conv-list" aria-label="Liste des conversations"></nav>
     <div class="side-foot">
       <div id="session-usage" class="usage" title="Usage de la session">Session : 0 tokens · 0,0000 $</div>
-      <button id="btn-settings" class="btn-ghost">⚙ Clé API &amp; réglages</button>
+      <button id="btn-settings" class="key-card">
+        <span class="key-ico" aria-hidden="true">⚿</span>
+        <span class="key-txt"><strong>Clé API</strong><small>Gérer mes accès · Inferway</small></span>
+        <span class="gear" aria-hidden="true">⚙</span>
+      </button>
+      <div class="profile">
+        <span class="avatar-user" aria-hidden="true">D</span>
+        <span class="profile-txt"><strong>Dark</strong><small>Quota gratuit</small></span>
+        <span class="chev" aria-hidden="true">⌃⌄</span>
+      </div>
       <p class="privacy">Ta clé reste dans ce navigateur et n'est envoyée qu'à api.inferway.ai.</p>
     </div>
   </aside>
   <div id="scrim" hidden></div>
 
+  <!-- Centre : conversation principale -->
   <main id="main">
     <header id="topbar">
       <button id="btn-open-sidebar" class="icon-btn only-mobile" aria-label="Ouvrir le menu">☰</button>
-      <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
-        <span id="model-btn-name">qwen/qwen4-35b-a3b-uncensored</span>
-        <span id="model-btn-badge" class="badge free">gratuit · quota</span>
-        <span aria-hidden="true">▾</span>
-      </button>
+      <span id="conv-title-top" class="conv-title-top"></span>
       <div class="top-actions">
-        <button id="btn-export" class="btn-ghost small" title="Exporter la conversation en Markdown">Exporter</button>
-        <button id="btn-conv-settings" class="btn-ghost small" title="Prompt système et paramètres de cette conversation">Paramètres</button>
+        <button id="btn-export" class="icon-btn round" title="Exporter la conversation en Markdown" aria-label="Exporter">⤓</button>
+        <button id="btn-conv-settings" class="icon-btn round" title="Prompt système et paramètres de cette conversation" aria-label="Paramètres de la conversation">···</button>
+        <button id="btn-toggle-side" class="icon-btn round" title="Afficher ou masquer le chat latéral" aria-label="Chat latéral">◧</button>
       </div>
     </header>
 
@@ -50,15 +63,65 @@
     <footer id="composer-wrap">
       <div id="attach-preview" hidden></div>
       <div id="composer">
-        <button id="btn-attach" class="icon-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image">🖼</button>
-        <input id="file-input" type="file" accept="image/*" hidden>
-        <textarea id="input" rows="1" placeholder="Écris ton message…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)" aria-label="Ton message"></textarea>
-        <button id="btn-stop" class="btn-danger" hidden>■ Arrêter</button>
-        <button id="btn-send" class="btn-primary send" aria-label="Envoyer">Envoyer ↑</button>
+        <textarea id="input" rows="1" placeholder="Écris ton message…" aria-label="Ton message"></textarea>
+        <div class="composer-bar">
+          <button id="btn-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image">+</button>
+          <input id="file-input" type="file" accept="image/*" hidden>
+          <button id="access-badge" class="access-badge" title="Clé API Inferway : gérer mes accès">
+            <span aria-hidden="true">⛨</span> Accès complet</button>
+          <span class="bar-sep" aria-hidden="true"></span>
+          <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
+            <span id="model-btn-name">qwen/qwen4-35b-a3b-uncensored</span>
+            <span class="dot-sep" aria-hidden="true">·</span>
+            <span id="model-btn-badge" class="model-badge free">gratuit</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+          <label class="effort-wrap"><span class="sr-only">Effort de raisonnement</span>
+            <select id="effort-select" aria-label="Effort de raisonnement">
+              <option value="low">Faible</option>
+              <option value="medium">Moyen</option>
+              <option value="high" selected>Élevé</option>
+            </select><span aria-hidden="true">▾</span></label>
+          <button id="btn-mic" class="bar-btn" title="Dictée vocale" aria-label="Dictée vocale">🎙</button>
+          <button id="btn-stop" class="send-btn stop" hidden aria-label="Arrêter la génération">■</button>
+          <button id="btn-send" class="send-btn" aria-label="Envoyer">↑</button>
+        </div>
       </div>
-      <p class="hint">Les réponses viennent du modèle sélectionné via l'API Inferway. Vérifie les informations importantes.</p>
+      <div class="composer-hints">
+        <span>Cartel AI peut commettre des erreurs. Vérifie les informations importantes.</span>
+        <span class="hint-right">Entrée pour envoyer · Maj + Entrée pour un saut de ligne</span>
+      </div>
     </footer>
   </main>
+
+  <!-- Panneau droit : chat latéral -->
+  <aside id="side-panel" aria-label="Chat latéral">
+    <div class="side-panel-head">
+      <h2>Chat latéral</h2>
+      <button id="btn-close-side" class="icon-btn only-mobile" aria-label="Fermer le chat latéral">✕</button>
+    </div>
+    <p class="side-panel-sub">Les réponses proviennent de cette conversation et de son contexte, sans polluer l'historique principal.</p>
+    <div id="side-messages" aria-live="polite"></div>
+    <div id="side-error" hidden></div>
+    <div id="side-composer">
+      <textarea id="side-input" rows="1" placeholder="Pose une question" aria-label="Question latérale"></textarea>
+      <div class="composer-bar">
+        <button id="side-model-btn" class="model-btn small" aria-haspopup="dialog" title="Modèle du chat latéral">
+          <span id="side-model-name">qwen/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
+        </button>
+        <label class="effort-wrap"><span class="sr-only">Effort du chat latéral</span>
+          <select id="side-effort" aria-label="Effort du chat latéral">
+            <option value="low">Faible</option>
+            <option value="medium">Moyen</option>
+            <option value="high">Élevé</option>
+            <option value="ultra" selected>Ultra</option>
+          </select><span aria-hidden="true">▾</span></label>
+        <button id="side-mic" class="bar-btn" title="Dictée vocale" aria-label="Dictée vocale latérale">🎙</button>
+        <button id="side-stop" class="send-btn stop small" hidden aria-label="Arrêter la réponse latérale">■</button>
+        <button id="side-send" class="send-btn small" aria-label="Envoyer la question latérale">↑</button>
+      </div>
+    </div>
+  </aside>
 </div>
 
 <!-- Sélecteur de modèles -->
@@ -80,10 +143,10 @@
 </div>
 
 <!-- Réglages clé API -->
-<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clé API et réglages">
+<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clé API Inferway et réglages">
   <div class="modal-card">
     <div class="modal-head"><h2>Clé API Inferway</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
-    <p class="muted">Colle ta clé depuis la console Inferway, page « API keys » :
+    <p class="muted">Cartel AI utilise l'API Inferway comme fournisseur. Colle ta clé depuis la console Inferway, page « API keys » :
       <a href="https://inferway.ai/console/keys" target="_blank" rel="noopener noreferrer">inferway.ai/console/keys</a>.
       Elle est stockée uniquement dans ce navigateur (localStorage), envoyée uniquement à
       <code>api.inferway.ai</code>, jamais à ce serveur, jamais affichée en clair après saisie.

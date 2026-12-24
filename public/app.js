@@ -1,5 +1,5 @@
 'use strict';
-/* Chatbot Inferway — logique navigateur, zéro dépendance.
+/* Cartel AI — logique navigateur, zéro dépendance.
    La clé API reste dans localStorage et n'est envoyée qu'à api.inferway.ai. */
 const API_BASE = 'https://api.inferway.ai/v1';
 const LS_KEY = 'inferway_api_key';
@@ -62,6 +62,31 @@ let abortCtrl = null;
 let streaming = false;
 let sessionTokens = 0, sessionCost = 0;
 let modelFilter = 'all';
+let modelTarget = 'main'; // 'main' | 'side' : quel sélecteur le modal alimente
+let sideStreaming = false;
+let sideAbortCtrl = null;
+
+const ROBOT_SVG = '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
+const CHAT_ICO = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></svg>';
+function shortModel(id){ return String(id||'').split('/').pop(); }
+function relTime(ts){
+  const d = Date.now() - (ts||0);
+  if (d < 60e3) return "à l'instant";
+  if (d < 3600e3) return 'il y a ' + Math.floor(d/60e3) + ' min';
+  if (d < 86400e3) return 'il y a ' + Math.floor(d/3600e3) + ' h';
+  const date = new Date(ts);
+  const yest = new Date(); yest.setDate(yest.getDate()-1);
+  if (date.toDateString() === yest.toDateString()) return 'hier';
+  return date.toLocaleDateString('fr-FR', { day:'numeric', month:'short' });
+}
+function ensureSide(conv){
+  if (!conv.side || typeof conv.side !== 'object')
+    conv.side = { model: conv.model || DEFAULT_MODEL, effort: 'ultra', messages: [] };
+  if (!Array.isArray(conv.side.messages)) conv.side.messages = [];
+  if (!conv.side.model) conv.side.model = conv.model || DEFAULT_MODEL;
+  if (!conv.side.effort) conv.side.effort = 'ultra';
+  return conv.side;
+}
 
 function loadConversations() {
   try {
@@ -82,8 +107,9 @@ function isFree(id) { return FREE_MODELS.includes(id); }
 function newConversation() {
   const conv = {
     id: uid(), title: 'Nouvelle conversation', model: DEFAULT_MODEL,
-    system: '', temperature: 0.7, maxTokens: '', reasoningEffort: '',
-    messages: [], createdAt: Date.now(), updatedAt: Date.now(),
+    system: '', temperature: 0.7, maxTokens: '', reasoningEffort: 'high',
+    messages: [], side: { model: DEFAULT_MODEL, effort: 'ultra', messages: [] },
+    createdAt: Date.now(), updatedAt: Date.now(),
   };
   conversations.unshift(conv);
   activeId = conv.id;
@@ -122,8 +148,14 @@ function renderMarkdown(text) {
       const buf = []; i++;
       while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
       i++;
-      html += '<pre><button class="copy-code" type="button">Copier</button><code data-lang="' + esc(lang) + '">' +
-        highlight(buf.join('\n')) + '</code></pre>';
+      const ext = { js:'js', javascript:'js', ts:'ts', typescript:'ts', py:'py', python:'py',
+        html:'html', css:'css', json:'json', bash:'sh', sh:'sh', php:'php', java:'java',
+        c:'c', cpp:'cpp', go:'go', rs:'rs', sql:'sql', yaml:'yml', yml:'yml' }[lang.toLowerCase()];
+      const fname = ext ? 'code.' + ext : (lang || 'code');
+      html += '<div class="code-block"><div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>' +
+        '<span class="fname">' + esc(fname) + '</span>' +
+        '<button class="copy-code" type="button">⧉ Copier</button></div>' +
+        '<pre><code data-lang="' + esc(lang) + '">' + highlight(buf.join('\n')) + '</code></pre></div>';
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
@@ -161,69 +193,127 @@ function renderConvList() {
   const list = $('#conv-list');
   const items = conversations.filter((c) => !q || c.title.toLowerCase().includes(q) ||
     c.messages.some((m) => (m.content || '').toLowerCase().includes(q)));
-  list.innerHTML = items.length ? '' : '<p class="muted" style="padding:6px">Aucune conversation.</p>';
-  for (const c of items) {
-    const row = document.createElement('div');
-    row.className = 'conv-item' + (c.id === activeId ? ' active' : '');
-    row.innerHTML = '<button class="t" style="background:none;border:0;text-align:left;padding:0" title="' + esc(c.title) + '">' +
-      esc(c.title) + '</button><span class="acts">' +
-      '<button data-act="rename" title="Renommer" aria-label="Renommer">✎</button>' +
-      '<button data-act="delete" title="Supprimer" aria-label="Supprimer">🗑</button></span>';
-    row.querySelector('.t').addEventListener('click', () => {
-      activeId = c.id; saveConversations(); renderAll(); closeSidebarMobile();
-    });
-    row.querySelector('[data-act="rename"]').addEventListener('click', () => {
-      const t = prompt('Nouveau titre de la conversation :', c.title);
-      if (t && t.trim()) { c.title = t.trim().slice(0, 90); saveConversations(); renderConvList(); }
-    });
-    row.querySelector('[data-act="delete"]').addEventListener('click', () => {
-      if (!confirm('Supprimer définitivement « ' + c.title + ' » ?')) return;
-      conversations = conversations.filter((x) => x.id !== c.id);
-      if (activeId === c.id) activeId = conversations[0] ? conversations[0].id : null;
-      saveConversations(); renderAll();
-    });
-    list.appendChild(row);
+  list.innerHTML = items.length ? '' : '<p class="muted" style="padding:6px 8px">Aucune conversation.</p>';
+  const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+  const startWeek = startToday.getTime() - 6 * 86400e3;
+  const groups = [
+    ["Aujourd'hui", items.filter((c) => (c.updatedAt || 0) >= startToday.getTime())],
+    ['Cette semaine', items.filter((c) => (c.updatedAt || 0) >= startWeek && (c.updatedAt || 0) < startToday.getTime())],
+    ['Plus anciennes', items.filter((c) => (c.updatedAt || 0) < startWeek)],
+  ];
+  for (const [label, group] of groups) {
+    if (!group.length) continue;
+    const h = document.createElement('div');
+    h.className = 'conv-group'; h.textContent = label;
+    list.appendChild(h);
+    for (const c of group) {
+      const row = document.createElement('div');
+      row.className = 'conv-item' + (c.id === activeId ? ' active' : '');
+      row.setAttribute('role', 'button'); row.tabIndex = 0;
+      row.innerHTML = '<span class="conv-ico">' + CHAT_ICO + '</span>' +
+        '<span class="conv-txt"><span class="t" title="' + esc(c.title) + '">' + esc(c.title) + '</span>' +
+        '<span class="sub">' + esc(shortModel(c.model)) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
+        '<button class="dots" aria-label="Options de la conversation" aria-haspopup="menu">···</button>';
+      const open = () => { activeId = c.id; saveConversations(); renderAll(); closeSidebarMobile(); };
+      row.addEventListener('click', (e) => { if (!e.target.closest('.dots,.conv-menu')) open(); });
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === row) open(); });
+      row.querySelector('.dots').addEventListener('click', (e) => {
+        e.stopPropagation();
+        document.querySelectorAll('.conv-menu').forEach((m) => m.remove());
+        const menu = document.createElement('div');
+        menu.className = 'conv-menu'; menu.setAttribute('role', 'menu');
+        menu.innerHTML = '<button data-m="rename">Renommer</button>' +
+          '<button data-m="export">Exporter en Markdown</button>' +
+          '<button data-m="delete" class="danger">Supprimer</button>';
+        row.appendChild(menu);
+        menu.addEventListener('click', (ev) => {
+          const act = ev.target.dataset && ev.target.dataset.m;
+          menu.remove();
+          if (act === 'rename') {
+            const t = prompt('Nouveau titre de la conversation :', c.title);
+            if (t && t.trim()) { c.title = t.trim().slice(0, 90); saveConversations(); renderConvList(); renderTopTitle(); }
+          } else if (act === 'export') {
+            exportConversation(c);
+          } else if (act === 'delete') {
+            if (!confirm('Supprimer définitivement « ' + c.title + ' » ?')) return;
+            conversations = conversations.filter((x) => x.id !== c.id);
+            if (activeId === c.id) activeId = conversations[0] ? conversations[0].id : null;
+            saveConversations(); renderAll();
+          }
+        });
+        setTimeout(() => document.addEventListener('click', function h2(ev) {
+          if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('click', h2); }
+        }), 0);
+      });
+      list.appendChild(row);
+    }
   }
+}
+function renderTopTitle() {
+  const conv = activeConv();
+  $('#conv-title-top').textContent = conv && conv.messages.length ? conv.title : '';
 }
 
 function renderWelcome() {
   const conv = activeConv();
   const hasKey = !!getKey();
-  const empty = !conv || conv.messages.length === 0;
+  const empty = !conv || conv.messages.filter((m) => m.role !== 'notice').length === 0;
   $('#welcome').innerHTML = empty ? `
     <div class="hero">
-      <div class="orb" aria-hidden="true"></div>
-      <h1>Tous les modèles IA, un seul chat</h1>
-      <p>Choisis parmi les 28 modèles Inferway — Qwen, Claude, DeepSeek, GPT, Kimi, GLM…
-      Change de modèle en cours de conversation, compare les réponses, garde ton historique.</p>
+      <div class="logo-big" aria-hidden="true"><svg viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
+      <h1>Cartel AI</h1>
+      <p>Tous les modèles IA, un seul chat. Choisis parmi les 28 modèles Inferway — Qwen, Claude,
+      DeepSeek, GPT, Kimi, GLM… Change de modèle en cours de conversation, compare les réponses,
+      garde ton historique, et pose tes questions de contexte dans le chat latéral.</p>
       <div class="cards">
         <div class="card"><b>1 · Ajoute ta clé API</b><span>${hasKey
           ? 'Clé enregistrée dans ce navigateur. Tu peux discuter dès maintenant.'
-          : 'Ouvre « Clé API & réglages », colle ta clé depuis inferway.ai/console/keys, teste-la. Elle ne quitte jamais ce navigateur, sauf vers api.inferway.ai.'}</span></div>
+          : 'Colle ta clé depuis inferway.ai/console/keys, teste-la. Elle ne quitte jamais ce navigateur, sauf vers api.inferway.ai.'}</span>
+          ${hasKey ? '' : '<br><button id="hero-key">Ajouter ma clé →</button>'}</div>
         <div class="card"><b>2 · Choisis ton modèle</b><span>Par défaut, le modèle gratuit à quota quotidien. Les modèles payants affichent leur prix et demandent un solde Inferway.</span></div>
         <div class="card"><b>3 · Discute</b><span>Streaming mot à mot, raisonnement repliable, code copiable, images pour les modèles vision, export Markdown.</span></div>
       </div>
     </div>` : '';
+  const hk = $('#hero-key');
+  if (hk) hk.addEventListener('click', () => { openModal('#settings-modal'); renderKeyStatus(); });
 }
 
+function reasoningHtml(reasoning, open) {
+  if (!reasoning) return '';
+  const steps = Math.max(1, reasoning.split(/\n\s*\n/).filter((x) => x.trim()).length);
+  return '<details class="reasoning"' + (open ? ' open' : '') + '><summary>' +
+    '<span class="spark" aria-hidden="true">✦</span> Raisonnement <span aria-hidden="true">▾</span>' +
+    '<span class="steps">' + steps + (steps > 1 ? ' étapes' : ' étape') + '</span></summary>' +
+    '<div>' + esc(reasoning) + '</div></details>';
+}
+function metaBadges(m) {
+  const out = [];
+  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc(m.model) + '</span>');
+  if (m.usage) out.push('<span class="meta-badge">◉ ' + fmtInt(m.usage.total) + ' tokens</span>');
+  if (typeof m.cost === 'number') {
+    const free = isFree(m.model);
+    out.push('<span class="meta-badge">▣ ' + (free ? '0,00 $ · gratuit' : '≈ ' + fmtCost(m.cost)) + '</span>');
+  }
+  return out.join('');
+}
 function msgHtml(m, idx) {
-  const meta = [];
-  if (m.role === 'assistant' && m.model) meta.push('<span class="model-tag">' + esc(m.model) + '</span>');
-  if (m.usage) meta.push('<span>' + fmtInt(m.usage.total) + ' tokens</span>');
-  if (typeof m.cost === 'number') meta.push('<span>≈ ' + fmtCost(m.cost) + '</span>');
-  const actions = m.role === 'assistant'
-    ? '<span class="msg-actions"><button data-mact="copy" data-idx="' + idx + '">Copier</button>' +
-      '<button data-mact="regen" data-idx="' + idx + '">Régénérer</button></span>'
-    : '<span class="msg-actions"><button data-mact="edit" data-idx="' + idx + '">Modifier</button></span>';
-  const reasoning = m.reasoning
-    ? '<details class="reasoning"><summary>Raisonnement du modèle</summary><div>' + esc(m.reasoning) + '</div></details>' : '';
-  const img = m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe">' : '';
-  const body = m.role === 'assistant'
-    ? reasoning + '<div class="md">' + renderMarkdown(m.content || '') + '</div>'
-    : img + '<div>' + esc(m.content || '').replace(/\n/g, '<br>') + '</div>';
-  return '<article class="msg ' + m.role + '"><div class="avatar" aria-hidden="true">' +
-    (m.role === 'user' ? 'Toi' : '') + '</div><div class="bubble">' + body +
-    '<div class="msg-meta">' + meta.join('') + actions + '</div></div></article>';
+  if (m.role === 'notice') {
+    return '<div class="notice" role="status"><span class="swap" aria-hidden="true">⇄</span>' + esc(m.content) + '</div>';
+  }
+  if (m.role === 'user') {
+    const img = m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe">' : '';
+    return '<article class="msg user"><span class="avatar-user" aria-hidden="true">D</span>' +
+      '<div class="body"><div class="bubble">' + img + '<div>' +
+      esc(m.content || '').replace(/\n/g, '<br>') + '</div></div>' +
+      '<div class="msg-actions"><button data-mact="copy" data-idx="' + idx + '">⧉ Copier</button>' +
+      '<button data-mact="edit" data-idx="' + idx + '">✎ Modifier</button></div></div></article>';
+  }
+  return '<article class="msg assistant"><span class="robot" aria-hidden="true">' + ROBOT_SVG + '</span>' +
+    '<div class="body">' + reasoningHtml(m.reasoning) +
+    '<div class="md">' + renderMarkdown(m.content || '') + '</div>' +
+    '<div class="msg-meta">' + metaBadges(m) + '</div>' +
+    '<div class="msg-actions"><button data-mact="copy" data-idx="' + idx + '">⧉ Copier</button>' +
+    '<button data-mact="regen" data-idx="' + idx + '">↻ Régénérer</button></div></div></article>';
 }
 
 function renderMessages() {
@@ -238,7 +328,7 @@ function bindMessageActions() {
       const conv = activeConv(); if (!conv || streaming) return;
       const idx = Number(btn.dataset.idx); const m = conv.messages[idx]; if (!m) return;
       if (btn.dataset.mact === 'copy') {
-        navigator.clipboard.writeText(m.content || '').then(() => { btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = 'Copier', 1400); });
+        navigator.clipboard.writeText(m.content || '').then(() => { btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = '⧉ Copier', 1400); });
       } else if (btn.dataset.mact === 'regen') {
         conv.messages = conv.messages.slice(0, idx); saveConversations(); renderMessages(); generate();
       } else if (btn.dataset.mact === 'edit') {
@@ -252,7 +342,7 @@ function bindMessageActions() {
   });
   document.querySelectorAll('.copy-code').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const code = btn.parentElement.querySelector('code');
+      const code = btn.closest('.code-block').querySelector('code');
       navigator.clipboard.writeText(code ? code.textContent : '').then(() => {
         btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = 'Copier', 1400);
       });
@@ -268,13 +358,25 @@ function renderModelButton() {
   const id = conv ? conv.model : DEFAULT_MODEL;
   $('#model-btn-name').textContent = id;
   const badge = $('#model-btn-badge');
-  if (isFree(id)) { badge.textContent = 'gratuit · quota'; badge.className = 'badge free'; }
-  else { badge.textContent = 'payant · solde requis'; badge.className = 'badge paid'; }
+  const meta = modelMeta(id);
+  if (isFree(id)) { badge.textContent = 'gratuit'; badge.className = 'model-badge free'; }
+  else {
+    badge.textContent = meta.priceIn != null ? meta.priceIn + ' $/M · payant' : 'payant';
+    badge.className = 'model-badge paid';
+  }
+  const eff = $('#effort-select');
+  if (eff && conv) eff.value = conv.reasoningEffort || 'high';
+  if (conv) {
+    const side = ensureSide(conv);
+    $('#side-model-name').textContent = side.model;
+    $('#side-effort').value = side.effort || 'ultra';
+  }
 }
+
 function renderSession() {
   $('#session-usage').textContent = 'Session : ' + fmtInt(sessionTokens) + ' tokens · ' + fmtCost(sessionCost);
 }
-function renderAll() { renderConvList(); renderWelcome(); renderMessages(); renderModelButton(); renderSession(); }
+function renderAll() { renderConvList(); renderWelcome(); renderMessages(); renderModelButton(); renderSession(); renderTopTitle(); renderSide(); }
 
 function showError(text, retryFn) {
   const b = $('#error-banner');
@@ -312,7 +414,8 @@ function renderModelList() {
   const q = ($('#model-search').value || '').toLowerCase();
   const fam = $('#family-filter').value;
   const conv = activeConv();
-  const current = conv ? conv.model : DEFAULT_MODEL;
+  const current = modelTarget === 'side' && conv ? ensureSide(conv).model
+    : (conv ? conv.model : DEFAULT_MODEL);
   $('#model-source').textContent = modelsLive
     ? models.length + ' modèles chargés en direct depuis GET /v1/models avec ta clé.'
     : 'Liste vérifiée du catalogue Inferway (28 modèles). Ajoute ta clé puis « Actualiser » pour charger la liste en direct.';
@@ -347,8 +450,17 @@ function renderModelList() {
       '<span class="price">' + price + '</span>';
     btn.addEventListener('click', () => {
       const c = ensureConv();
-      c.model = m.id; c.updatedAt = Date.now();
-      saveConversations(); renderModelButton(); renderModelList();
+      if (modelTarget === 'side') {
+        ensureSide(c).model = m.id;
+      } else {
+        if (c.model !== m.id && c.messages.some((x) => x.role !== 'notice')) {
+          c.messages.push({ role: 'notice',
+            content: 'Changement de modèle  ' + c.model + '  →  ' + m.id });
+        }
+        c.model = m.id;
+      }
+      c.updatedAt = Date.now();
+      saveConversations(); renderModelButton(); renderMessages(); renderModelList();
       if (!m.free) showError('Modèle payant sélectionné : ' + m.id + '. Il demande un solde sur ton portefeuille Inferway (quota gratuit uniquement sur les deux modèles Qwen marqués gratuits).');
       closeModal('#model-modal');
     });
@@ -391,7 +503,7 @@ function buildPayload(conv) {
         { type: 'text', text: m.content || 'Décris cette image.' },
         { type: 'image_url', image_url: { url: m.image } },
       ] });
-    } else if (m.content) {
+    } else if (m.content && (m.role === 'user' || m.role === 'assistant')) {
       messages.push({ role: m.role, content: m.content });
     }
   }
@@ -407,7 +519,7 @@ async function generate() {
   if (!conv || streaming) return;
   const key = getKey();
   if (!key) {
-    showError('Ajoute d’abord ta clé API Inferway : bouton « Clé API & réglages » en bas à gauche, clé à copier depuis inferway.ai/console/keys.');
+    showError('Ajoute d’abord ta clé API Inferway : carte « Clé API » en bas à gauche, clé à copier depuis inferway.ai/console/keys.');
     openModal('#settings-modal'); renderKeyStatus();
     return;
   }
@@ -420,17 +532,17 @@ async function generate() {
   conv.messages.push(assistant);
   renderMessages();
   const bubbleEl = () => {
-    const els = document.querySelectorAll('#messages .msg.assistant .bubble');
+    const els = document.querySelectorAll('#messages .msg.assistant .body');
     return els[els.length - 1];
   };
   const paint = () => {
     const el = bubbleEl(); if (!el) return;
-    el.innerHTML = (assistant.reasoning
-      ? '<details class="reasoning" open><summary>Raisonnement du modèle</summary><div>' + esc(assistant.reasoning) + '</div></details>' : '') +
+    el.innerHTML = reasoningHtml(assistant.reasoning, true) +
       (assistant.content
         ? '<div class="md">' + renderMarkdown(assistant.content) + '</div>'
         : '<span class="typing" aria-label="Le modèle réfléchit"><i></i><i></i><i></i></span>') +
-      '<div class="msg-meta"><span class="model-tag">' + esc(assistant.model) + '</span><span>génération…</span></div>';
+      '<div class="msg-meta">' + metaBadges(assistant) +
+      '<span class="meta-badge">génération…</span></div>';
     scrollBottom();
   };
   paint();
@@ -557,12 +669,13 @@ function clearAttachment() {
 }
 
 /* ---------------- Export ---------------- */
-function exportConversation() {
-  const conv = activeConv();
+function exportConversation(convArg) {
+  const conv = convArg || activeConv();
   if (!conv || !conv.messages.length) { showError('Rien à exporter : cette conversation est vide.'); return; }
   let md = '# ' + conv.title + '\n\nExporté le ' + new Date().toLocaleString('fr-FR') + '\n';
   for (const m of conv.messages) {
-    md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Assistant' + (m.model ? ' · ' + m.model : '')) + '\n\n';
+    if (m.role === 'notice') { md += '\n_' + m.content + '_\n'; continue; }
+    md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + m.model : '')) + '\n\n';
     if (m.image) md += '_(image jointe)_\n\n';
     if (m.reasoning) md += '<details><summary>Raisonnement</summary>\n\n' + m.reasoning + '\n\n</details>\n\n';
     md += (m.content || '') + '\n';
@@ -577,11 +690,208 @@ function exportConversation() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+
+/* ---------------- Chat latéral ---------------- */
+function renderSide() {
+  const conv = activeConv();
+  const box = $('#side-messages');
+  if (!box) return;
+  const side = conv ? ensureSide(conv) : { messages: [] };
+  if (!side.messages.length) {
+    box.innerHTML = '<div class="side-empty"><span class="bubble-ico" aria-hidden="true">💬</span>' +
+      '<p>Posez une question pour explorer<br>le contexte de cette session.</p></div>';
+    return;
+  }
+  box.innerHTML = side.messages.map((m) => m.role === 'user'
+    ? '<div class="side-msg user">' + esc(m.content || '').replace(/\n/g, '<br>') + '</div>'
+    : '<div class="side-msg assistant">' + reasoningHtml(m.reasoning) +
+      '<div class="md">' + renderMarkdown(m.content || '') + '</div>' +
+      '<div class="side-meta">' + metaBadges(m) + '</div></div>').join('');
+  box.querySelectorAll('.copy-code').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const code = btn.closest('.code-block').querySelector('code');
+      navigator.clipboard.writeText(code ? code.textContent : '').then(() => {
+        btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = '⧉ Copier', 1400);
+      });
+    });
+  });
+  requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+}
+function showSideError(text, retryFn) {
+  const b = $('#side-error');
+  b.innerHTML = '<span style="flex:1">' + esc(text) + '</span>' +
+    (retryFn ? '<button class="btn-ghost small" id="side-err-retry">Réessayer</button>' : '') +
+    '<button class="btn-ghost small" id="side-err-close">Fermer</button>';
+  b.hidden = false;
+  $('#side-err-close').addEventListener('click', () => { b.hidden = true; });
+  if (retryFn) $('#side-err-retry').addEventListener('click', () => { b.hidden = true; retryFn(); });
+}
+function sideContextMessages(conv) {
+  const main = conv.messages.filter((m) => m.role === 'user' || m.role === 'assistant')
+    .slice(-24)
+    .map((m) => (m.role === 'user' ? 'Utilisateur : ' : 'Assistant' +
+      (m.model ? ' (' + m.model + ')' : '') + ' : ') + String(m.content || '').slice(0, 4000))
+    .join('\n\n');
+  const system = 'Tu es le chat latéral de Cartel AI. Réponds en français aux questions sur la ' +
+    'conversation principale ci-dessous et son contexte. Sois précis et concis. Si la réponse ' +
+    "n'est pas dans le contexte, dis-le clairement.\n\n--- Conversation principale : " +
+    conv.title + ' ---\n' + (main || '(conversation principale encore vide)');
+  const msgs = [{ role: 'system', content: system }];
+  for (const m of ensureSide(conv).messages) {
+    if (m.content && (m.role === 'user' || m.role === 'assistant'))
+      msgs.push({ role: m.role, content: m.content });
+  }
+  return msgs;
+}
+async function generateSide() {
+  const conv = activeConv();
+  if (!conv || sideStreaming) return;
+  const key = getKey();
+  if (!key) {
+    showSideError('Ajoute d’abord ta clé API Inferway : carte « Clé API » en bas à gauche.');
+    openModal('#settings-modal'); renderKeyStatus();
+    return;
+  }
+  $('#side-error').hidden = true;
+  const side = ensureSide(conv);
+  sideStreaming = true;
+  sideAbortCtrl = new AbortController();
+  $('#side-send').hidden = true; $('#side-stop').hidden = false;
+  const assistant = { role: 'assistant', content: '', reasoning: '', model: side.model };
+  side.messages.push(assistant);
+  renderSide();
+  const paint = () => {
+    const els = document.querySelectorAll('#side-messages .side-msg.assistant');
+    const el = els[els.length - 1]; if (!el) return;
+    el.innerHTML = reasoningHtml(assistant.reasoning, true) +
+      (assistant.content
+        ? '<div class="md">' + renderMarkdown(assistant.content) + '</div>'
+        : '<span class="typing" aria-label="Le modèle réfléchit"><i></i><i></i><i></i></span>') +
+      '<div class="side-meta">' + metaBadges(assistant) + '</div>';
+    const box = $('#side-messages'); box.scrollTop = box.scrollHeight;
+  };
+  paint();
+  const payload = { model: side.model, stream: true,
+    messages: sideContextMessages({ ...conv, side: { ...side, messages: side.messages.slice(0, -1) } }) };
+  if (typeof conv.temperature === 'number') payload.temperature = conv.temperature;
+  payload.reasoning_effort = side.effort === 'ultra' ? 'high' : (side.effort || 'high');
+  let attempt = 0;
+  try {
+    for (;;) {
+      attempt++;
+      let res;
+      try {
+        res = await fetch(API_BASE + '/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload), signal: sideAbortCtrl.signal,
+        });
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        if (attempt < 3) { await sleep(700 * attempt); continue; }
+        throw new Error('Connexion à api.inferway.ai impossible. Vérifie ta connexion internet puis réessaie.');
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        if ((res.status === 429 || res.status >= 500) && attempt < 3 && !assistant.content) {
+          await sleep(900 * attempt); continue;
+        }
+        throw new Error(errorMessage(res.status, txt));
+      }
+      if (!res.body) {
+        const data = await res.json();
+        const msg = data.choices && data.choices[0] && data.choices[0].message;
+        assistant.content = (msg && msg.content) || '';
+        assistant.reasoning = (msg && msg.reasoning_content) || '';
+        if (data.usage) assistant.usage = normUsage(data.usage);
+        break;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n');
+        buffer = parts.pop();
+        for (const line of parts) {
+          const t = line.trim();
+          if (!t.startsWith('data:')) continue;
+          const data = t.slice(5).trim();
+          if (data === '[DONE]') continue;
+          let json; try { json = JSON.parse(data); } catch { continue; }
+          if (json.usage) assistant.usage = normUsage(json.usage);
+          const delta = json.choices && json.choices[0] && json.choices[0].delta;
+          if (!delta) continue;
+          if (delta.reasoning_content) assistant.reasoning += delta.reasoning_content;
+          if (delta.content) assistant.content += delta.content;
+          paint();
+        }
+      }
+      break;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      assistant.content = assistant.content || '_(génération arrêtée)_';
+    } else {
+      side.messages = side.messages.filter((m) => m !== assistant);
+      saveConversations(); renderSide();
+      showSideError(e.message || 'Erreur inconnue pendant la génération latérale.', () => generateSide());
+      finishSideStreaming();
+      return;
+    }
+  }
+  const meta = modelMeta(assistant.model);
+  if (assistant.usage && meta.priceIn != null) {
+    assistant.cost = (assistant.usage.prompt * meta.priceIn + assistant.usage.completion * meta.priceOut) / 1e6;
+    sessionTokens += assistant.usage.total; sessionCost += assistant.cost;
+  } else if (assistant.usage) {
+    sessionTokens += assistant.usage.total;
+  }
+  saveConversations(); renderSide(); renderSession();
+  finishSideStreaming();
+}
+function finishSideStreaming() {
+  sideStreaming = false; sideAbortCtrl = null;
+  $('#side-send').hidden = false; $('#side-stop').hidden = true;
+}
+function sendSideMessage() {
+  if (sideStreaming) return;
+  const input = $('#side-input');
+  const text = input.value.trim();
+  if (!text) return;
+  const conv = ensureConv();
+  ensureSide(conv).messages.push({ role: 'user', content: text });
+  input.value = ''; autoGrow(input);
+  saveConversations(); renderSide();
+  generateSide();
+}
+
+/* ---------------- Dictée vocale ---------------- */
+function dictate(inputEl, btn) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { showError('Dictée vocale non disponible dans ce navigateur.'); return; }
+  const rec = new SR();
+  rec.lang = 'fr-FR'; rec.interimResults = false;
+  btn.classList.add('listening');
+  rec.onresult = (e) => {
+    const txt = e.results[0][0].transcript;
+    inputEl.value = (inputEl.value ? inputEl.value + ' ' : '') + txt;
+    autoGrow(inputEl); inputEl.focus();
+  };
+  rec.onend = () => btn.classList.remove('listening');
+  rec.onerror = () => btn.classList.remove('listening');
+  try { rec.start(); } catch { btn.classList.remove('listening'); }
+}
+
 /* ---------------- Modals / sidebar ---------------- */
 function openModal(sel) { $(sel).hidden = false; }
 function closeModal(sel) { $(sel).hidden = true; }
 function closeSidebarMobile() {
-  $('#sidebar').classList.remove('open'); $('#scrim').hidden = true;
+  $('#sidebar').classList.remove('open');
+  $('#side-panel').classList.remove('open');
+  $('#scrim').hidden = true;
 }
 function autoGrow(el) {
   el.style.height = 'auto';
@@ -592,7 +902,8 @@ function autoGrow(el) {
 function init() {
   if (!conversations.length) {
     const conv = { id: uid(), title: 'Nouvelle conversation', model: DEFAULT_MODEL, system: '',
-      temperature: 0.7, maxTokens: '', reasoningEffort: '', messages: [],
+      temperature: 0.7, maxTokens: '', reasoningEffort: 'high', messages: [],
+      side: { model: DEFAULT_MODEL, effort: 'ultra', messages: [] },
       createdAt: Date.now(), updatedAt: Date.now() };
     conversations = [conv]; activeId = conv.id; saveConversations();
   }
@@ -604,12 +915,15 @@ function init() {
   $('#btn-close-sidebar').addEventListener('click', closeSidebarMobile);
   $('#scrim').addEventListener('click', closeSidebarMobile);
 
-  $('#model-btn').addEventListener('click', async () => {
+  const openModelPicker = async (target) => {
+    modelTarget = target;
     openModal('#model-modal'); renderModelList();
     if (getKey() && !modelsLive) {
       try { await fetchModels(); renderModelList(); } catch { /* repli déjà affiché */ }
     }
-  });
+  };
+  $('#model-btn').addEventListener('click', () => openModelPicker('main'));
+  $('#side-model-btn').addEventListener('click', () => openModelPicker('side'));
   $('#model-search').addEventListener('input', renderModelList);
   $('#family-filter').addEventListener('change', renderModelList);
   document.querySelectorAll('[data-filter]').forEach((chip) => {
@@ -669,10 +983,10 @@ function init() {
     conv.temperature = Number($('#temp').value);
     conv.maxTokens = $('#max-tokens').value;
     conv.reasoningEffort = $('#reasoning-effort').value;
-    saveConversations(); closeModal('#conv-modal');
+    saveConversations(); renderModelButton(); closeModal('#conv-modal');
   });
 
-  $('#btn-export').addEventListener('click', exportConversation);
+  $('#btn-export').addEventListener('click', () => exportConversation());
   $('#btn-send').addEventListener('click', sendMessage);
   $('#btn-stop').addEventListener('click', () => { if (abortCtrl) abortCtrl.abort(); });
   const input = $('#input');
@@ -706,6 +1020,40 @@ function init() {
     if (e.key === 'Escape') {
       document.querySelectorAll('.modal').forEach((m) => { m.hidden = true; });
       closeSidebarMobile();
+    }
+  });
+
+  $('#access-badge').addEventListener('click', () => { openModal('#settings-modal'); renderKeyStatus(); });
+  $('#effort-select').addEventListener('change', (e) => {
+    const conv = ensureConv(); conv.reasoningEffort = e.target.value; saveConversations();
+  });
+  $('#side-effort').addEventListener('change', (e) => {
+    const conv = ensureConv(); ensureSide(conv).effort = e.target.value; saveConversations();
+  });
+  $('#btn-mic').addEventListener('click', (e) => dictate($('#input'), e.currentTarget));
+  $('#side-mic').addEventListener('click', (e) => dictate($('#side-input'), e.currentTarget));
+  $('#side-send').addEventListener('click', sendSideMessage);
+  $('#side-stop').addEventListener('click', () => { if (sideAbortCtrl) sideAbortCtrl.abort(); });
+  const sideInput = $('#side-input');
+  sideInput.addEventListener('input', () => autoGrow(sideInput));
+  sideInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendSideMessage(); }
+  });
+  const sidePanel = $('#side-panel');
+  $('#btn-toggle-side').addEventListener('click', () => {
+    if (window.innerWidth <= 1240) {
+      sidePanel.classList.toggle('open');
+      $('#scrim').hidden = !sidePanel.classList.contains('open');
+    } else {
+      sidePanel.classList.toggle('hidden-panel');
+    }
+  });
+  $('#btn-close-side').addEventListener('click', () => {
+    sidePanel.classList.remove('open'); $('#scrim').hidden = true;
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+      e.preventDefault(); newConversation(); closeSidebarMobile();
     }
   });
 
