@@ -442,3 +442,108 @@ test('sans configuration env : propriétaire OK, invité/admin fermés', async (
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+// Régression v10 : derrière le proxy Altare/Cloudflare, Node voit un hôte
+// interne dans Host alors que le navigateur envoie l'Origin public.
+// sameOrigin doit accepter X-Forwarded-Host comme candidat, sans jamais
+// accepter une origine étrangère ni un Sec-Fetch-Site cross-site.
+function rawRequest(app, pathname, headers, body) {
+  const target = new URL(app.base);
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: target.hostname,
+      port: target.port,
+      path: pathname,
+      method: 'POST',
+      headers: Object.assign({
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      }, headers),
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        ALL_RESPONSE_TEXT.push(text);
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* texte libre */ }
+        resolve({ status: res.statusCode, text, json, headers: res.headers });
+      });
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+test('origine derrière proxy : hôte interne + X-Forwarded-Host public', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-proxy-origin-test-'));
+  const app = await startApp({
+    CARTEL_DATA_DIR: dataDir,
+    CARTEL_ADMIN_PASSWORD: FAKE.adminPassword,
+    CARTEL_SESSION_SECRET: FAKE.sessionSecret,
+    CARTEL_GUEST_CODE: FAKE.guestCode,
+    CARTEL_STANDARD_API_KEY: FAKE.standardKey,
+  });
+  const proxyHeaders = {
+    Host: 'conteneur-interne:26000',
+    'X-Forwarded-Host': 'cartel-ai.go.altare.global',
+    'X-Forwarded-Proto': 'https',
+    Origin: 'https://cartel-ai.go.altare.global',
+    'Sec-Fetch-Site': 'same-origin',
+  };
+  try {
+    // Code faux derrière proxy : refus de code (401), pas « Origine refusée ».
+    let r = await rawRequest(app, '/api/guest/login', proxyHeaders,
+      { code: 'mauvais-code' });
+    assert.equal(r.status, 401, r.text);
+    assert.notEqual(r.json && r.json.error && r.json.error.code, 'origin_refused');
+
+    // Code de test factice derrière proxy : accepté, cookie Secure posé.
+    r = await rawRequest(app, '/api/guest/login', proxyHeaders,
+      { code: FAKE.guestCode });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.authenticated, true);
+    const setCookie = String(r.headers['set-cookie'] || '');
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /Secure/);
+    assert.match(setCookie, /SameSite=Lax/);
+
+    // X-Forwarded-Host avec port par défaut explicite : accepté aussi.
+    r = await rawRequest(app, '/api/guest/login', Object.assign({}, proxyHeaders, {
+      'X-Forwarded-Host': 'cartel-ai.go.altare.global:443',
+    }), { code: 'mauvais-code' });
+    assert.equal(r.status, 401, r.text);
+
+    // Login admin derrière proxy : accepté avec le mot de passe de test.
+    r = await rawRequest(app, '/api/admin/login', proxyHeaders,
+      { password: FAKE.adminPassword });
+    assert.equal(r.status, 200, r.text);
+
+    // Origine étrangère, même avec X-Forwarded-Host public forgé : refusée.
+    r = await rawRequest(app, '/api/guest/login', Object.assign({}, proxyHeaders, {
+      Origin: 'https://site-tiers.example',
+    }), { code: FAKE.guestCode });
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.error.code, 'origin_refused');
+
+    // Sec-Fetch-Site cross-site : refusé même si l'Origin correspond.
+    r = await rawRequest(app, '/api/guest/login', Object.assign({}, proxyHeaders, {
+      'Sec-Fetch-Site': 'cross-site',
+    }), { code: FAKE.guestCode });
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.error.code, 'origin_refused');
+
+    // Aucun candidat (ni Origin ni Referer) : refusé.
+    const noCandidate = Object.assign({}, proxyHeaders);
+    delete noCandidate.Origin;
+    delete noCandidate['Sec-Fetch-Site'];
+    r = await rawRequest(app, '/api/guest/login', noCandidate,
+      { code: FAKE.guestCode });
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.error.code, 'origin_refused');
+  } finally {
+    await stopApp(app);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
