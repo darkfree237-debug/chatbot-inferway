@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v5-css-inline">
+<meta name="cartel-ai-version" content="v6-deux-fournisseurs">
 <title>Cartel AI — chat multi-modèles</title>
-<meta name="description" content="Cartel AI : chat multi-modèles utilisant l'API Inferway, sélection entre tous les modèles IA disponibles avec ta propre clé API.">
+<meta name="description" content="Cartel AI : chat multi-modèles, fournisseurs Inferway et Rev9, modèles chargés avec tes propres clés API.">
 <style>
 /* Socle critique anti-cache : même sans aucun CSS externe,
    aucune icône géante, aucun contrôle natif brut, fond sombre garanti. */
@@ -20,7 +20,7 @@ svg{width:20px;height:20px;flex:0 0 auto}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .code-line{display:flex}.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px}
 </style>
-<!-- Cartel AI v5 — CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
+<!-- Cartel AI v6 — deux fournisseurs, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
      impossible à désynchroniser par le cache ou un déploiement partiel. -->
 <style>
 /* Cartel AI — reproduction fidèle de la référence approuvée (image-900cbaab)
@@ -278,6 +278,22 @@ details.reasoning div{white-space:pre-wrap;font-size:14px;margin-top:12px;line-h
 .model-btn .dot-sep{color:var(--faint)}
 .model-badge{font-size:13.5px;color:var(--muted);white-space:nowrap}
 .model-badge.paid{color:var(--gold)}
+.model-badge.free{color:var(--ok)}
+.provider-wrap select{font-weight:620;color:var(--text)}
+#side-composer .provider-wrap select{padding-left:5px;padding-right:16px;font-size:13.5px}
+.provider-tabs{display:flex;gap:8px;margin:10px 0 4px}
+.provider-tabs .chip{padding:8px 18px;font-size:14px}
+.key-section h3{margin:14px 0 6px;font-size:16px;font-weight:650}
+.key-section .muted{font-size:13.5px;line-height:1.6}
+@media (max-width:640px){#composer .provider-wrap select{padding-left:4px;padding-right:15px;font-size:13.5px}
+#composer .model-btn{flex:1 1 auto;min-width:0}
+#model-btn-name{flex:1 1 auto;min-width:0;text-align:left}
+#composer .effort-wrap select{padding-left:4px;padding-right:15px;font-size:13.5px}
+#composer .bar-spacer{display:none}
+#composer .composer-bar{gap:3px}
+#composer .provider-wrap select{max-width:78px}
+#composer .effort-wrap select{max-width:56px}
+#composer .model-btn{padding-left:4px;padding-right:2px;gap:3px}}
 .effort-wrap{position:relative;display:inline-flex;flex:0 0 auto;align-items:center;
   color:var(--muted);font-size:14.5px}
 .effort-wrap select{appearance:none;-webkit-appearance:none;background:none;border:0;outline:none;
@@ -468,9 +484,9 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
         <span class="key-txt"><strong>Clé API</strong><small>Gérer mes accès</small></span>
         <span class="gear" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span>
       </button>
-      <div class="profile" id="profile" title="Session : 0 tokens · 0,0000 $">
+      <div class="profile" id="profile" title="Session : 0 tokens">
         <span class="avatar-user" aria-hidden="true">D</span>
-        <span class="profile-txt"><strong>Dark</strong><small>Quota gratuit</small></span>
+        <span class="profile-txt"><strong>Dark</strong><small>Inferway · Rev9</small></span>
         <span class="chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg></span>
       </div>
     </div>
@@ -501,10 +517,15 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
         <div class="composer-bar">
           <button id="btn-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image">+</button>
           <input id="file-input" type="file" accept="image/*" hidden>
-          <button id="access-badge" class="access-badge" title="Clé API Inferway : gérer mes accès">
+          <button id="access-badge" class="access-badge" title="Clés API Inferway et Rev9 : gérer mes accès">
             <span class="ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 5.6v5.2c0 4.6 3 8 7 10.2 4-2.2 7-5.6 7-10.2V5.6Z"/><path d="m9.2 11.8 2 2 3.6-4"/></svg></span><span class="access-txt">Accès complet</span></button>
           <span class="bar-sep" aria-hidden="true"></span>
           <span class="bar-spacer" aria-hidden="true"></span>
+          <label class="effort-wrap provider-wrap"><span class="sr-only">Fournisseur</span>
+            <select id="provider-select" aria-label="Fournisseur du chat principal" title="Fournisseur">
+              <option value="inferway" selected>Inferway</option>
+              <option value="rev9">Rev9</option>
+            </select><span aria-hidden="true">▾</span></label>
           <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
             <span id="model-btn-name">qwen/qwen4-35b-a3b-uncensored</span>
             <span class="dot-sep" aria-hidden="true">·</span>
@@ -544,6 +565,11 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
       <div class="composer-bar">
         <button id="side-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image au chat latéral">+</button>
         <input id="side-file-input" type="file" accept="image/*" hidden>
+        <label class="effort-wrap provider-wrap"><span class="sr-only">Fournisseur du chat latéral</span>
+          <select id="side-provider-select" aria-label="Fournisseur du chat latéral" title="Fournisseur latéral">
+            <option value="inferway" selected>Inferway</option>
+            <option value="rev9">Rev9</option>
+          </select><span aria-hidden="true">▾</span></label>
         <button id="side-model-btn" class="model-btn small" aria-haspopup="dialog" title="Modèle du chat latéral">
           <span id="side-model-name">qwen/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
         </button>
@@ -566,11 +592,15 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
 <div id="model-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Choisir un modèle IA">
   <div class="modal-card wide">
     <div class="modal-head"><h2>Choisir un modèle IA</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <div class="provider-tabs" role="tablist" aria-label="Fournisseur">
+      <button class="chip active" data-provider-tab="inferway" role="tab">Inferway</button>
+      <button class="chip" data-provider-tab="rev9" role="tab">Rev9</button>
+    </div>
     <p id="model-source" class="muted"></p>
     <label class="search-box"><span class="ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span><input id="model-search" type="search" placeholder="Rechercher un modèle…" aria-label="Rechercher un modèle"></label>
     <div class="filters" role="group" aria-label="Filtres">
       <button class="chip active" data-filter="all">Tous</button>
-      <button class="chip" data-filter="free">Gratuits (quota)</button>
+      <button class="chip" data-filter="free">Gratuits</button>
       <button class="chip" data-filter="vision">Vision</button>
       <button class="chip" data-filter="reasoning">Raisonnement</button>
       <select id="family-filter" aria-label="Filtrer par famille"><option value="">Toutes les familles</option></select>
@@ -580,28 +610,47 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
   </div>
 </div>
 
-<!-- Réglages clé API -->
-<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clé API Inferway et réglages">
+<!-- Réglages clés API : une clé par fournisseur -->
+<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clés API Inferway et Rev9">
   <div class="modal-card">
-    <div class="modal-head"><h2>Clé API Inferway</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
-    <p class="muted">Cartel AI utilise l'API Inferway comme fournisseur. Colle ta clé depuis la console Inferway, page « API keys » :
-      <a href="https://inferway.ai/console/keys" target="_blank" rel="noopener noreferrer">inferway.ai/console/keys</a>.
-      Elle est stockée uniquement dans ce navigateur (localStorage), envoyée uniquement à
-      <code>api.inferway.ai</code>, jamais à ce serveur, jamais affichée en clair après saisie.
-      Pense à la ressaisir sur chaque appareil.</p>
-    <label class="field"><span>Clé API</span>
-      <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-… (colle ta clé ici)">
-    </label>
-    <p id="key-status" class="muted"></p>
-    <div class="row">
-      <button id="btn-save-key" class="btn-primary">Enregistrer</button>
-      <button id="btn-test-key" class="btn-ghost">Tester la clé</button>
-      <button id="btn-delete-key" class="btn-danger-ghost">Supprimer la clé</button>
-    </div>
+    <div class="modal-head"><h2>Clés API</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <p class="muted">Une clé par fournisseur. Chaque clé est stockée uniquement dans ce
+      navigateur (localStorage), envoyée uniquement à son fournisseur, jamais à ce serveur,
+      jamais affichée en clair après saisie. Pense à les ressaisir sur chaque appareil.</p>
+    <section class="key-section" aria-label="Clé API Inferway">
+      <h3>Inferway</h3>
+      <p class="muted">Clé depuis la console Inferway, page « API keys » :
+        <a href="https://inferway.ai/console/keys" target="_blank" rel="noopener noreferrer">inferway.ai/console/keys</a>,
+        envoyée uniquement à <code>api.inferway.ai</code>. Compte gratuit : quota de 1,5 M
+        tokens/jour sur <code>qwen/qwen4-35b-a3b</code> et
+        <code>qwen/qwen4-35b-a3b-uncensored</code> ; les autres modèles demandent un solde.</p>
+      <label class="field"><span>Clé API Inferway</span>
+        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-… (colle ta clé ici)">
+      </label>
+      <p id="key-status" class="muted"></p>
+      <div class="row">
+        <button id="btn-save-key" class="btn-primary">Enregistrer</button>
+        <button id="btn-test-key" class="btn-ghost">Tester la clé</button>
+        <button id="btn-delete-key" class="btn-danger-ghost">Supprimer la clé</button>
+      </div>
+    </section>
     <hr>
-    <p class="muted">Compte gratuit : quota de 1,5 M tokens/jour sur
-      <code>qwen/qwen4-35b-a3b</code> et <code>qwen/qwen4-35b-a3b-uncensored</code>.
-      Les autres modèles demandent un solde sur ton portefeuille Inferway.</p>
+    <section class="key-section" aria-label="Clé API Rev9">
+      <h3>Rev9</h3>
+      <p class="muted">Clé de ta passerelle Rev9 (<code>https://api.rev9.top/v1</code>),
+        envoyée uniquement à <code>api.rev9.top</code>. Les modèles affichés sont uniquement
+        ceux retournés par <code>GET /v1/models</code> avec ta clé ; prix et contexte
+        seulement si l'API les fournit.</p>
+      <label class="field"><span>Clé API Rev9</span>
+        <input id="rev9-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-… (colle ta clé ici)">
+      </label>
+      <p id="rev9-key-status" class="muted"></p>
+      <div class="row">
+        <button id="rev9-btn-save-key" class="btn-primary">Enregistrer</button>
+        <button id="rev9-btn-test-key" class="btn-ghost">Tester la clé</button>
+        <button id="rev9-btn-delete-key" class="btn-danger-ghost">Supprimer la clé</button>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -629,6 +678,6 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
   </div>
 </div>
 
-<script src="/app.js?v=5"></script>
+<script src="/app.js?v=6"></script>
 </body>
 </html>

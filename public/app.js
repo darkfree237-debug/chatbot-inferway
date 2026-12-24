@@ -1,12 +1,91 @@
 'use strict';
-/* Cartel AI — logique navigateur, zéro dépendance.
-   La clé API reste dans localStorage et n'est envoyée qu'à api.inferway.ai. */
-const API_BASE = 'https://api.inferway.ai/v1';
-const LS_KEY = 'inferway_api_key';
+/* Cartel AI — logique navigateur, zéro dépendance, deux fournisseurs.
+   Inferway (api.inferway.ai) et Rev9 (api.rev9.top). Chaque clé reste dans
+   localStorage, séparée par fournisseur, envoyée uniquement à son fournisseur.
+   Rev9 : aucun catalogue inventé, modèles lus en direct avec la clé. */
 const LS_CONVS = 'inferway_conversations_v1';
 const LS_ACTIVE = 'inferway_active_conversation';
+const LS_PROVIDER = 'cartel_ai_provider';
 const FREE_MODELS = ['qwen/qwen4-35b-a3b', 'qwen/qwen4-35b-a3b-uncensored'];
-const DEFAULT_MODEL = 'qwen/qwen4-35b-a3b-uncensored';
+const PROVIDERS = {
+  inferway: { id: 'inferway', label: 'Inferway', base: 'https://api.inferway.ai/v1',
+    host: 'api.inferway.ai', lsKey: 'inferway_api_key',
+    defaultModel: 'qwen/qwen4-35b-a3b-uncensored' },
+  rev9: { id: 'rev9', label: 'Rev9', base: 'https://api.rev9.top/v1',
+    host: 'api.rev9.top', lsKey: 'rev9_api_key', defaultModel: '' },
+};
+function providerInfo(id) { return PROVIDERS[id] || PROVIDERS.inferway; }
+function providerOf(conv) {
+  return conv && PROVIDERS[conv.provider] ? conv.provider : 'inferway';
+}
+function sideProviderOf(conv) {
+  const side = conv && conv.side;
+  return side && PROVIDERS[side.provider] ? side.provider : providerOf(conv);
+}
+function numOrNull(v) {
+  if (typeof v === 'number' && isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v))) return Number(v);
+  return null;
+}
+function pickNum(obj, keys) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const k of keys) { const n = numOrNull(obj[k]); if (n != null) return n; }
+  return null;
+}
+function fmtCtx(v) {
+  const n = numOrNull(v);
+  if (n == null) return typeof v === 'string' ? v : '';
+  if (n >= 1e6) return (Math.round(n / 1e5) / 10).toString().replace('.', ',') + 'M';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'K';
+  return String(n);
+}
+/* Normalisation défensive : seuls les champs réellement présents sont
+   utilisés. Prix Rev9 uniquement s'ils sont explicitement par million de
+   tokens ; sinon aucun prix ni coût n'est inventé. Pour Inferway, le
+   catalogue vérifié complète les champs absents de la réponse live. */
+function normalizeModel(m, provider) {
+  if (!m || typeof m !== 'object' || !m.id) return null;
+  const id = String(m.id);
+  const known = provider === 'inferway'
+    ? FALLBACK_MODELS.find((f) => f.id === id) : null;
+  const pricing = (m.pricing && typeof m.pricing === 'object') ? m.pricing : {};
+  const priceIn = pickNum(m, ['price_in_per_million', 'input_price_per_million',
+      'prompt_price_per_million', 'priceInPerMillion', 'inputPricePerMillion'])
+    ?? pickNum(pricing, ['input_per_million', 'prompt_per_million', 'in_per_million'])
+    ?? (known ? known.priceIn : null);
+  const priceOut = pickNum(m, ['price_out_per_million', 'output_price_per_million',
+      'completion_price_per_million', 'priceOutPerMillion', 'outputPricePerMillion'])
+    ?? pickNum(pricing, ['output_per_million', 'completion_per_million', 'out_per_million'])
+    ?? (known ? known.priceOut : null);
+  const modalities = Array.isArray(m.input_modalities) ? m.input_modalities
+    : (m.architecture && Array.isArray(m.architecture.input_modalities)
+      ? m.architecture.input_modalities
+      : (Array.isArray(m.modalities) ? m.modalities : null));
+  let vision = known ? known.vision : null;
+  if (m.vision === true || m.supports_vision === true) vision = true;
+  else if (modalities) vision = modalities.some((x) => /image|vision/i.test(String(x)));
+  const caps = Array.isArray(m.capabilities) ? m.capabilities.map(String) : null;
+  let reasoning = known ? known.reasoning : null;
+  if (m.reasoning === true || m.supports_reasoning === true) reasoning = true;
+  else if (caps) reasoning = caps.some((x) => /reason/i.test(x));
+  const ctxRaw = m.context_length ?? m.context_window ?? m.max_context_tokens
+    ?? m.max_context ?? m.ctx ?? m.context;
+  return {
+    id,
+    family: (typeof m.owned_by === 'string' && m.owned_by)
+      || (known ? known.family : (id.includes('/') ? id.split('/')[0] : providerInfo(provider).label)),
+    ctx: fmtCtx(ctxRaw) || (known ? known.ctx : ''),
+    vision, reasoning, priceIn, priceOut,
+    free: m.free === true || (priceIn === 0 && priceOut === 0)
+      || (provider === 'inferway' && FREE_MODELS.includes(id)),
+  };
+}
+function extractContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content))
+    return content.map((part) => (part && (part.text || part.content)) || '').join('');
+  return '';
+}
 
 /* Liste vérifiée dans la console Inferway le 2026-12-24 (repli hors ligne).
    prix = USD par million de tokens [entrée, sortie] */
@@ -53,8 +132,17 @@ const fmtInt = (n) => new Intl.NumberFormat('fr-FR').format(Math.round(n || 0));
 const fmtCost = (n) => (n || 0).toFixed(4).replace('.', ',') + ' $';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let models = FALLBACK_MODELS.slice();
-let modelsLive = false;
+let activeProvider = PROVIDERS[localStorage.getItem(LS_PROVIDER)]
+  ? localStorage.getItem(LS_PROVIDER) : 'inferway';
+let modelsByProvider = { inferway: FALLBACK_MODELS.slice(), rev9: [] };
+let liveByProvider = { inferway: false, rev9: false };
+let errorByProvider = { inferway: '', rev9: '' };
+let modalProvider = activeProvider;
+function modelsFor(provider) { return modelsByProvider[provider] || []; }
+function defaultModelFor(provider) {
+  const list = modelsFor(provider);
+  return providerInfo(provider).defaultModel || (list.length ? list[0].id : '');
+}
 let conversations = loadConversations();
 let activeId = localStorage.getItem(LS_ACTIVE) || (conversations[0] && conversations[0].id) || null;
 let attachedImage = null; // data URL
@@ -101,9 +189,11 @@ function relTime(ts){
 }
 function ensureSide(conv){
   if (!conv.side || typeof conv.side !== 'object')
-    conv.side = { model: conv.model || DEFAULT_MODEL, effort: 'ultra', messages: [] };
+    conv.side = { provider: providerOf(conv), model: conv.model || defaultModelFor(providerOf(conv)),
+      effort: 'ultra', messages: [] };
   if (!Array.isArray(conv.side.messages)) conv.side.messages = [];
-  if (!conv.side.model) conv.side.model = conv.model || DEFAULT_MODEL;
+  if (!PROVIDERS[conv.side.provider]) conv.side.provider = providerOf(conv);
+  if (!conv.side.model) conv.side.model = defaultModelFor(conv.side.provider);
   if (!conv.side.effort) conv.side.effort = 'ultra';
   return conv.side;
 }
@@ -119,16 +209,24 @@ function saveConversations() {
   catch (e) { showError('Stockage local plein : supprime d’anciennes conversations ou des images jointes.'); }
   if (activeId) localStorage.setItem(LS_ACTIVE, activeId);
 }
-function getKey() { return localStorage.getItem(LS_KEY) || ''; }
+function getKey(provider) { return localStorage.getItem(providerInfo(provider || activeProvider).lsKey) || ''; }
 function activeConv() { return conversations.find((c) => c.id === activeId) || null; }
-function modelMeta(id) { return models.find((m) => m.id === id) || { id, family: id.split('/')[0], free: FREE_MODELS.includes(id) }; }
-function isFree(id) { return FREE_MODELS.includes(id); }
+function modelMeta(id, provider) {
+  const prov = provider || activeProvider;
+  return modelsFor(prov).find((m) => m.id === id)
+    || { id: id || '', family: id && id.includes('/') ? id.split('/')[0] : providerInfo(prov).label,
+      ctx: '', vision: null, reasoning: null, priceIn: null, priceOut: null,
+      free: prov === 'inferway' && FREE_MODELS.includes(id) };
+}
+function isFree(id, provider) { return modelMeta(id, provider).free === true; }
 
 function newConversation() {
   const conv = {
-    id: uid(), title: 'Nouvelle conversation', model: DEFAULT_MODEL,
+    id: uid(), title: 'Nouvelle conversation', provider: activeProvider,
+    model: defaultModelFor(activeProvider),
     system: '', temperature: 0.7, maxTokens: '', reasoningEffort: 'high',
-    messages: [], side: { model: DEFAULT_MODEL, effort: 'ultra', messages: [] },
+    messages: [], side: { provider: activeProvider, model: defaultModelFor(activeProvider),
+      effort: 'ultra', messages: [] },
     createdAt: Date.now(), updatedAt: Date.now(),
   };
   conversations.unshift(conv);
@@ -238,7 +336,7 @@ function renderConvList() {
       row.setAttribute('role', 'button'); row.tabIndex = 0;
       row.innerHTML = '<span class="conv-ico">' + CHAT_ICO + '</span>' +
         '<span class="conv-txt"><span class="t" title="' + esc(c.title) + '">' + esc(c.title) + '</span>' +
-        '<span class="sub">' + esc(shortModel(c.model)) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
+        '<span class="sub">' + esc(providerInfo(providerOf(c)).label + ' · ' + (shortModel(c.model) || 'modèle à choisir')) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
         '<button class="dots" aria-label="Options de la conversation" aria-haspopup="menu">···</button>';
       const open = () => { activeId = c.id; saveConversations(); renderAll(); closeSidebarMobile(); };
       row.addEventListener('click', (e) => { if (!e.target.closest('.dots,.conv-menu')) open(); });
@@ -282,22 +380,24 @@ function renderTopTitle() {
 
 function renderWelcome() {
   const conv = activeConv();
-  const hasKey = !!getKey();
+  const prov = conv ? providerOf(conv) : activeProvider;
+  const hasKey = !!getKey(prov);
   const empty = !conv || conv.messages.filter((m) => m.role !== 'notice').length === 0;
   $('#welcome').innerHTML = empty ? `
     <div class="hero">
       <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
       <h1>Cartel AI</h1>
-      <p>Tous les modèles IA, un seul chat. Choisis parmi les 28 modèles Inferway — Qwen, Claude,
-      DeepSeek, GPT, Kimi, GLM… Change de modèle en cours de conversation, compare les réponses,
-      garde ton historique, et pose tes questions de contexte dans le chat latéral.</p>
+      <p>Deux fournisseurs, un seul chat : <b>Inferway</b> et <b>Rev9</b>. Choisis le fournisseur
+      et le modèle dans la barre de saisie, change en cours de conversation, compare les réponses,
+      garde ton historique, et pose tes questions de contexte dans le chat latéral, avec son
+      propre fournisseur et modèle.</p>
       <div class="cards">
-        <div class="card"><b>1 · Ajoute ta clé API</b><span>${hasKey
-          ? 'Clé enregistrée dans ce navigateur. Tu peux discuter dès maintenant.'
-          : 'Colle ta clé depuis inferway.ai/console/keys, teste-la. Elle ne quitte jamais ce navigateur, sauf vers api.inferway.ai.'}</span>
+        <div class="card"><b>1 · Ajoute tes clés API</b><span>${hasKey
+          ? 'Clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur. Tu peux discuter dès maintenant, et ajouter l’autre fournisseur quand tu veux.'
+          : 'Une clé par fournisseur, stockée uniquement dans ce navigateur, envoyée uniquement à son fournisseur. Commence par ' + providerInfo(prov).label + '.'}</span>
           ${hasKey ? '' : '<br><button id="hero-key">Ajouter ma clé →</button>'}</div>
-        <div class="card"><b>2 · Choisis ton modèle</b><span>Par défaut, le modèle gratuit à quota quotidien. Les modèles payants affichent leur prix et demandent un solde Inferway.</span></div>
-        <div class="card"><b>3 · Discute</b><span>Streaming mot à mot, raisonnement repliable, code copiable, images pour les modèles vision, export Markdown.</span></div>
+        <div class="card"><b>2 · Fournisseur et modèle</b><span>Inferway : catalogue vérifié et modèles gratuits à quota. Rev9 : modèles lus en direct depuis ton compte, aucun catalogue inventé.</span></div>
+        <div class="card"><b>3 · Discute</b><span>Streaming, raisonnement repliable quand le modèle le fournit, code copiable, images si le modèle les accepte, export Markdown.</span></div>
       </div>
     </div>` : '';
   const hk = $('#hero-key');
@@ -315,11 +415,11 @@ function reasoningHtml(reasoning, open) {
 }
 function metaBadges(m) {
   const out = [];
-  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc(m.model) + '</span>');
+  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc((m.provider ? providerInfo(m.provider).label + ' · ' : '') + m.model) + '</span>');
   if (m.usage) out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_TOKENS + '</span>' + fmtInt(m.usage.total) + ' tokens</span>');
   if (typeof m.cost === 'number') {
-    const free = isFree(m.model);
-    out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_COST + '</span>' + (free ? '0,00 $ · gratuit' : '≈ ' + fmtCost(m.cost)) + '</span>');
+    const free = isFree(m.model, m.provider);
+    out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_COST + '</span>' + (free && m.cost === 0 ? '0,00 $ · gratuit' : '≈ ' + fmtCost(m.cost)) + '</span>');
   }
   return out.join('');
 }
@@ -408,21 +508,38 @@ function scrollBottom() {
 }
 function renderModelButton() {
   const conv = activeConv();
-  const id = conv ? conv.model : DEFAULT_MODEL;
-  $('#model-btn-name').textContent = window.innerWidth <= 640 ? shortModel(id) : id;
-  $('#model-btn').title = 'Choisir le modèle IA — actuel : ' + id;
+  const prov = conv ? providerOf(conv) : activeProvider;
+  const id = conv ? conv.model : defaultModelFor(prov);
+  const provSel = $('#provider-select');
+  if (provSel) provSel.value = prov;
+  $('#model-btn-name').textContent = id
+    ? (window.innerWidth <= 640 ? shortModel(id) : id) : 'Choisir un modèle';
+  $('#model-btn').title = id
+    ? 'Choisir le modèle ' + providerInfo(prov).label + ' — actuel : ' + id
+    : 'Choisir le modèle ' + providerInfo(prov).label + ' — ajoute ta clé pour charger la liste';
   const badge = $('#model-btn-badge');
-  const meta = modelMeta(id);
-  if (isFree(id)) { badge.textContent = 'gratuit'; badge.className = 'model-badge free'; }
-  else {
-    badge.textContent = meta.priceIn != null ? meta.priceIn + ' $/M · payant' : 'payant';
-    badge.className = 'model-badge paid';
+  const meta = modelMeta(id, prov);
+  const dot = document.querySelector('#model-btn .dot-sep');
+  if (id && isFree(id, prov)) {
+    badge.textContent = 'gratuit'; badge.className = 'model-badge free';
+    badge.style.display = ''; if (dot) dot.style.display = '';
+  } else if (id && meta.priceIn != null) {
+    badge.textContent = meta.priceIn + ' $/M'; badge.className = 'model-badge paid';
+    badge.style.display = ''; if (dot) dot.style.display = '';
+  } else {
+    badge.textContent = ''; badge.className = 'model-badge';
+    badge.style.display = 'none'; if (dot) dot.style.display = 'none';
   }
   const eff = $('#effort-select');
   if (eff && conv) eff.value = conv.reasoningEffort || 'high';
   if (conv) {
     const side = ensureSide(conv);
-    $('#side-model-name').textContent = side.model;
+    const sideProvSel = $('#side-provider-select');
+    if (sideProvSel) sideProvSel.value = side.provider;
+    $('#side-model-name').textContent = side.model || 'Choisir un modèle';
+    $('#side-model-btn').title = side.model
+      ? 'Modèle du chat latéral (' + providerInfo(side.provider).label + ') — actuel : ' + side.model
+      : 'Modèle du chat latéral — à choisir';
     $('#side-effort').value = side.effort || 'ultra';
   }
 }
@@ -446,77 +563,138 @@ function showError(text, retryFn) {
 function hideError() { $('#error-banner').hidden = true; }
 
 /* ---------------- Modèles ---------------- */
-async function fetchModels() {
-  const key = getKey();
-  if (!key) { models = FALLBACK_MODELS.slice(); modelsLive = false; return false; }
-  const res = await fetch(API_BASE + '/models', { headers: { Authorization: 'Bearer ' + key } });
-  if (!res.ok) throw new Error('models ' + res.status);
-  const data = await res.json();
-  const list = Array.isArray(data.data) ? data.data : [];
-  if (!list.length) throw new Error('models vide');
-  models = list.map((m) => {
-    const known = FALLBACK_MODELS.find((f) => f.id === m.id);
-    return Object.assign({}, known || {
-      id: m.id, family: String(m.id).split('/')[0], ctx: '', vision: false,
-      reasoning: false, priceIn: null, priceOut: null, free: FREE_MODELS.includes(m.id),
-    }, { id: m.id });
-  });
-  modelsLive = true;
+async function fetchModels(provider) {
+  const prov = provider || activeProvider;
+  const info = providerInfo(prov);
+  const key = getKey(prov);
+  if (!key) {
+    if (prov === 'rev9') modelsByProvider.rev9 = [];
+    liveByProvider[prov] = false; errorByProvider[prov] = '';
+    return false;
+  }
+  let res;
+  try {
+    res = await fetch(info.base + '/models', { headers: { Authorization: 'Bearer ' + key } });
+  } catch (e) {
+    liveByProvider[prov] = false;
+    errorByProvider[prov] = 'Connexion à ' + info.host + ' impossible (réseau ou CORS).';
+    throw new Error(errorByProvider[prov]);
+  }
+  if (!res.ok) {
+    liveByProvider[prov] = false;
+    errorByProvider[prov] = errorMessage(res.status, await res.text().catch(() => ''), prov);
+    throw new Error(errorByProvider[prov]);
+  }
+  const data = await res.json().catch(() => null);
+  const raw = Array.isArray(data) ? data
+    : (data && Array.isArray(data.data) ? data.data
+      : (data && Array.isArray(data.models) ? data.models : []));
+  const seen = new Set();
+  const list = raw.map((m) => normalizeModel(m, prov))
+    .filter((m) => m && !seen.has(m.id) && seen.add(m.id));
+  if (!list.length) {
+    liveByProvider[prov] = false;
+    errorByProvider[prov] = info.label + ' n’a retourné aucun modèle pour cette clé.';
+    throw new Error(errorByProvider[prov]);
+  }
+  modelsByProvider[prov] = list;
+  liveByProvider[prov] = true;
+  errorByProvider[prov] = '';
+  const conv = activeConv();
+  if (conv && providerOf(conv) === prov && !conv.model) conv.model = list[0].id;
+  if (conv) {
+    const side = ensureSide(conv);
+    if (side.provider === prov && !side.model) side.model = list[0].id;
+  }
   return true;
 }
 
 function renderModelList() {
+  const prov = modalProvider;
+  const info = providerInfo(prov);
+  const list0 = modelsFor(prov);
   const q = ($('#model-search').value || '').toLowerCase();
   const fam = $('#family-filter').value;
   const conv = activeConv();
-  const current = modelTarget === 'side' && conv ? ensureSide(conv).model
-    : (conv ? conv.model : DEFAULT_MODEL);
-  $('#model-source').textContent = modelsLive
-    ? models.length + ' modèles chargés en direct depuis GET /v1/models avec ta clé.'
-    : 'Liste vérifiée du catalogue Inferway (28 modèles). Ajoute ta clé puis « Actualiser » pour charger la liste en direct.';
-  const families = [...new Set(models.map((m) => m.family))].sort();
+  const current = modelTarget === 'side' && conv
+    ? (sideProviderOf(conv) === prov ? ensureSide(conv).model : '')
+    : (conv && providerOf(conv) === prov ? conv.model : '');
+  document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.providerTab === prov);
+  });
+  $('#model-source').textContent = liveByProvider[prov]
+    ? list0.length + ' modèles ' + info.label + ' chargés en direct depuis GET /v1/models avec ta clé.'
+    : (errorByProvider[prov]
+      ? errorByProvider[prov]
+      : (prov === 'inferway'
+        ? 'Liste vérifiée du catalogue Inferway (28 modèles). Ajoute ta clé puis « Actualiser » pour charger la liste en direct.'
+        : (getKey(prov)
+          ? 'Modèles Rev9 pas encore chargés. Clique « Actualiser » pour les charger depuis GET /v1/models.'
+          : 'Ajoute ta clé Rev9 puis « Actualiser » : la liste vient de ton compte, aucun catalogue n’est inventé.')));
+  const families = [...new Set(list0.map((m) => m.family))].sort();
   const sel = $('#family-filter');
   const keep = sel.value;
   sel.innerHTML = '<option value="">Toutes les familles</option>' +
     families.map((f) => '<option' + (f === keep ? ' selected' : '') + '>' + esc(f) + '</option>').join('');
-
-  const items = models.filter((m) => {
+  const avail = { free: list0.some((m) => m.free),
+    vision: list0.some((m) => m.vision === true),
+    reasoning: list0.some((m) => m.reasoning === true) };
+  document.querySelectorAll('[data-filter]').forEach((chip) => {
+    const f = chip.dataset.filter;
+    chip.style.display = (f === 'all' || avail[f]) ? '' : 'none';
+  });
+  if (modelFilter !== 'all' && !avail[modelFilter]) {
+    modelFilter = 'all';
+    document.querySelectorAll('[data-filter]').forEach((c) =>
+      c.classList.toggle('active', c.dataset.filter === 'all'));
+  }
+  const items = list0.filter((m) => {
     if (q && !m.id.toLowerCase().includes(q)) return false;
     if (fam && m.family !== fam) return false;
     if (modelFilter === 'free' && !m.free) return false;
-    if (modelFilter === 'vision' && !m.vision) return false;
-    if (modelFilter === 'reasoning' && !m.reasoning) return false;
+    if (modelFilter === 'vision' && m.vision !== true) return false;
+    if (modelFilter === 'reasoning' && m.reasoning !== true) return false;
     return true;
   });
-  $('#model-list').innerHTML = items.length ? '' : '<p class="muted">Aucun modèle ne correspond aux filtres.</p>';
+  $('#model-list').innerHTML = items.length ? ''
+    : '<p class="muted">' + (list0.length
+      ? 'Aucun modèle ne correspond aux filtres.'
+      : 'Aucun modèle chargé. Ajoute ta clé ' + info.label + ', puis clique « Actualiser ».') + '</p>';
   for (const m of items) {
     const btn = document.createElement('button');
     btn.className = 'model-item' + (m.id === current ? ' selected' : '');
-    const tags = [m.family, m.ctx ? 'contexte ' + m.ctx : '', m.vision ? 'vision' : 'texte',
-      m.reasoning ? 'raisonnement' : ''].filter(Boolean).join(' · ');
+    const tags = [m.family, m.ctx ? 'contexte ' + m.ctx : '',
+      m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '']
+      .filter(Boolean).join(' · ');
     const price = m.free
-      ? '<span class="badge free">gratuit · quota 1,5 M/jour</span>'
-      : (m.priceIn != null
-        ? '<span class="badge paid">payant</span> <span>' + m.priceIn + ' $ / ' + m.priceOut + ' $</span><br><span>par 1 M tokens</span>'
-        : '<span class="badge paid">payant</span>');
+      ? '<span class="badge free">' + (prov === 'inferway' ? 'gratuit · quota 1,5 M/jour' : 'gratuit') + '</span>'
+      : (m.priceIn != null && m.priceOut != null
+        ? '<span>' + m.priceIn + ' $ / ' + m.priceOut + ' $</span><br><span>par 1 M tokens</span>'
+        : (m.priceIn != null ? '<span>' + m.priceIn + ' $ / 1 M entrée</span>' : ''));
     btn.innerHTML = '<span class="info"><span class="id">' + esc(m.id) + '</span>' +
       '<span class="sub" style="display:block">' + esc(tags) +
-      (m.free ? '' : ' · solde Inferway requis') + '</span></span>' +
+      (prov === 'inferway' && !m.free ? ' · solde Inferway requis' : '') + '</span></span>' +
       '<span class="price">' + price + '</span>';
     btn.addEventListener('click', () => {
       const c = ensureConv();
       if (modelTarget === 'side') {
-        ensureSide(c).model = m.id;
+        const side = ensureSide(c);
+        side.provider = prov; side.model = m.id;
       } else {
-        if (c.model !== m.id && c.messages.some((x) => x.role !== 'notice')) {
-          c.messages.push({ role: 'notice',
-            content: 'Changement de modèle  ' + c.model + '  →  ' + m.id });
+        const oldProv = providerOf(c);
+        if ((oldProv !== prov || (c.model && c.model !== m.id)) &&
+            c.messages.some((x) => x.role !== 'notice')) {
+          c.messages.push({ role: 'notice', content: 'Changement de modèle  ' +
+            providerInfo(oldProv).label + ' · ' + (c.model || '—') + '  →  ' +
+            info.label + ' · ' + m.id });
         }
-        c.model = m.id;
+        c.provider = prov; c.model = m.id;
+        activeProvider = prov; localStorage.setItem(LS_PROVIDER, prov);
       }
       c.updatedAt = Date.now();
-      saveConversations(); renderModelButton(); renderMessages(); renderModelList();
-      if (!m.free) showError('Modèle payant sélectionné : ' + m.id + '. Il demande un solde sur ton portefeuille Inferway (quota gratuit uniquement sur les deux modèles Qwen marqués gratuits).');
+      saveConversations(); renderModelButton(); renderMessages(); renderModelList(); renderConvList();
+      if (prov === 'inferway' && !m.free)
+        showError('Modèle payant sélectionné : ' + m.id + '. Il demande un solde sur ton portefeuille Inferway (quota gratuit uniquement sur les deux modèles Qwen marqués gratuits).');
       closeModal('#model-modal');
     });
     $('#model-list').appendChild(btn);
@@ -524,29 +702,57 @@ function renderModelList() {
 }
 
 /* ---------------- Clé API ---------------- */
-function renderKeyStatus() {
-  const has = !!getKey();
-  $('#key-status').textContent = has
-    ? 'Une clé est enregistrée dans ce navigateur (masquée). Colle-en une nouvelle pour la remplacer.'
-    : 'Aucune clé enregistrée dans ce navigateur pour le moment.';
-  $('#key-input').value = '';
-  $('#key-input').placeholder = has ? '•••••••••••• (clé déjà enregistrée)' : 'sk-… (colle ta clé ici)';
+function keyEls(provider) {
+  return provider === 'rev9'
+    ? { input: $('#rev9-key-input'), status: $('#rev9-key-status') }
+    : { input: $('#key-input'), status: $('#key-status') };
 }
-async function testKey(key) {
-  const res = await fetch(API_BASE + '/models', { headers: { Authorization: 'Bearer ' + key } });
-  if (res.status === 401) throw new Error('Clé invalide (401). Vérifie la clé copiée depuis la console Inferway.');
-  if (!res.ok) throw new Error('Inferway a répondu ' + res.status + '. Réessaie dans un moment.');
-  const data = await res.json();
-  return Array.isArray(data.data) ? data.data.length : 0;
+function renderKeyStatus() {
+  for (const prov of Object.keys(PROVIDERS)) {
+    const { input, status } = keyEls(prov);
+    if (!input || !status) continue;
+    const has = !!getKey(prov);
+    status.textContent = has
+      ? 'Une clé ' + providerInfo(prov).label + ' est enregistrée dans ce navigateur (masquée). Colle-en une nouvelle pour la remplacer.'
+      : 'Aucune clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur pour le moment.';
+    input.value = '';
+    input.placeholder = has ? '•••••••••••• (clé déjà enregistrée)' : 'sk-… (colle ta clé ici)';
+  }
+}
+async function testKey(key, provider) {
+  const prov = provider || activeProvider;
+  const info = providerInfo(prov);
+  let res;
+  try {
+    res = await fetch(info.base + '/models', { headers: { Authorization: 'Bearer ' + key } });
+  } catch (e) {
+    throw new Error('Connexion à ' + info.host + ' impossible (réseau ou CORS). Vérifie ta connexion puis réessaie.');
+  }
+  if (!res.ok) throw new Error(errorMessage(res.status, await res.text().catch(() => ''), prov));
+  const data = await res.json().catch(() => null);
+  const raw = Array.isArray(data) ? data
+    : (data && Array.isArray(data.data) ? data.data
+      : (data && Array.isArray(data.models) ? data.models : []));
+  return raw.map((m) => normalizeModel(m, prov)).filter(Boolean).length;
 }
 
 /* ---------------- Génération (streaming SSE) ---------------- */
-function errorMessage(status, bodyText) {
-  if (status === 401) return 'Clé API invalide ou expirée (401). Ouvre « Clé API & réglages », vérifie ta clé Inferway puis réessaie.';
-  if (status === 402) return 'Solde Inferway insuffisant (402) pour ce modèle payant. Recharge ton portefeuille Inferway ou choisis un modèle gratuit à quota.';
-  if (status === 429) return 'Limite de débit ou quota atteint (429). Attends un peu puis réessaie, ou change de modèle.';
-  if (status >= 500) return 'Erreur côté Inferway ou modèle indisponible (' + status + '). Réessaie dans un moment ou change de modèle.';
-  return 'Erreur Inferway (' + status + ')' + (bodyText ? ' : ' + bodyText.slice(0, 220) : '') + '.';
+function errorMessage(status, bodyText, provider) {
+  const info = providerInfo(provider || activeProvider);
+  let detail = '';
+  try {
+    const j = JSON.parse(bodyText);
+    detail = (j.error && (j.error.message || j.error)) || j.message || '';
+    if (typeof detail !== 'string') detail = '';
+  } catch { detail = ''; }
+  const suffix = detail ? ' Détail ' + info.label + ' : ' + detail.slice(0, 220) : '';
+  if (status === 401) return 'Clé API ' + info.label + ' invalide ou expirée (401). Ouvre « Clé API & réglages », vérifie ta clé puis réessaie.' + suffix;
+  if (status === 402) return 'Solde ou crédit ' + info.label + ' insuffisant (402) pour cette demande. Vérifie ton compte ' + info.label + ' ou change de modèle.' + suffix;
+  if (status === 403) return 'Accès refusé par ' + info.label + ' (403) : cette clé n’a peut-être pas accès à ce modèle.' + suffix;
+  if (status === 404) return 'Modèle ou endpoint introuvable côté ' + info.label + ' (404). Recharge la liste des modèles puis réessaie.' + suffix;
+  if (status === 429) return 'Limite de débit ou quota atteint (429). Attends un peu puis réessaie, ou change de modèle.' + suffix;
+  if (status >= 500) return 'Erreur côté ' + info.label + ' ou modèle indisponible (' + status + '). Réessaie dans un moment ou change de modèle.' + suffix;
+  return 'Erreur ' + info.label + ' (' + status + ').' + suffix;
 }
 
 function buildPayload(conv) {
@@ -572,10 +778,18 @@ function buildPayload(conv) {
 async function generate() {
   const conv = activeConv();
   if (!conv || streaming) return;
-  const key = getKey();
+  const prov = providerOf(conv);
+  const info = providerInfo(prov);
+  const key = getKey(prov);
   if (!key) {
-    showError('Ajoute d’abord ta clé API Inferway : carte « Clé API » en bas à gauche, clé à copier depuis inferway.ai/console/keys.');
+    showError('Ajoute d’abord ta clé API ' + info.label + ' : carte « Clé API » en bas à gauche.');
     openModal('#settings-modal'); renderKeyStatus();
+    return;
+  }
+  if (!conv.model) {
+    showError('Choisis d’abord un modèle ' + info.label + ' : la liste se charge depuis ton compte avec ta clé.');
+    modalProvider = prov; modelTarget = 'main';
+    openModal('#model-modal'); renderModelList();
     return;
   }
   hideError();
@@ -583,7 +797,7 @@ async function generate() {
   abortCtrl = new AbortController();
   $('#btn-send').hidden = true; $('#btn-stop').hidden = false;
 
-  const assistant = { role: 'assistant', content: '', reasoning: '', model: conv.model };
+  const assistant = { role: 'assistant', content: '', reasoning: '', provider: prov, model: conv.model };
   conv.messages.push(assistant);
   renderMessages();
   const bubbleEl = () => {
@@ -603,34 +817,43 @@ async function generate() {
   paint();
 
   let attempt = 0;
+  let payload = buildPayload({ ...conv, messages: conv.messages.slice(0, -1) });
+  let strippedOptional = false;
   try {
     for (;;) {
       attempt++;
       let res;
       try {
-        res = await fetch(API_BASE + '/chat/completions', {
+        res = await fetch(info.base + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildPayload({ ...conv, messages: conv.messages.slice(0, -1) })),
+          body: JSON.stringify(payload),
           signal: abortCtrl.signal,
         });
       } catch (e) {
         if (e.name === 'AbortError') throw e;
         if (attempt < 3) { await sleep(700 * attempt); continue; }
-        throw new Error('Connexion à api.inferway.ai impossible. Vérifie ta connexion internet puis réessaie.');
+        throw new Error('Connexion à ' + info.host + ' impossible (réseau ou CORS). Vérifie ta connexion puis réessaie.');
       }
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
+        if (res.status === 400 && !strippedOptional && !assistant.content &&
+            (payload.reasoning_effort || payload.temperature != null || payload.max_tokens)) {
+          strippedOptional = true;
+          payload = { model: payload.model, messages: payload.messages, stream: true };
+          continue;
+        }
         if ((res.status === 429 || res.status >= 500) && attempt < 3 && !assistant.content) {
           await sleep(900 * attempt); continue;
         }
-        throw new Error(errorMessage(res.status, txt));
+        throw new Error(errorMessage(res.status, txt, prov));
       }
-      if (!res.body) { // repli non-streaming
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.body || ctype.includes('application/json')) { // repli non-streaming
         const data = await res.json();
         const msg = data.choices && data.choices[0] && data.choices[0].message;
-        assistant.content = (msg && msg.content) || '';
-        assistant.reasoning = (msg && msg.reasoning_content) || '';
+        assistant.content = extractContent(msg && msg.content);
+        assistant.reasoning = (msg && (msg.reasoning_content || msg.reasoning)) || '';
         if (data.usage) assistant.usage = normUsage(data.usage);
         break;
       }
@@ -652,7 +875,7 @@ async function generate() {
           if (json.usage) assistant.usage = normUsage(json.usage);
           const delta = json.choices && json.choices[0] && json.choices[0].delta;
           if (!delta) continue;
-          if (delta.reasoning_content) assistant.reasoning += delta.reasoning_content;
+          if (delta.reasoning_content || delta.reasoning) assistant.reasoning += (delta.reasoning_content || delta.reasoning);
           if (delta.content) assistant.content += delta.content;
           paint();
         }
@@ -672,8 +895,8 @@ async function generate() {
   }
 
   // Coût estimé
-  const meta = modelMeta(assistant.model);
-  if (assistant.usage && meta.priceIn != null) {
+  const meta = modelMeta(assistant.model, assistant.provider);
+  if (assistant.usage && meta.priceIn != null && meta.priceOut != null) {
     assistant.cost = (assistant.usage.prompt * meta.priceIn + assistant.usage.completion * meta.priceOut) / 1e6;
     sessionTokens += assistant.usage.total; sessionCost += assistant.cost;
   } else if (assistant.usage) {
@@ -701,8 +924,8 @@ function sendMessage() {
   const text = input.value.trim();
   if (!text && !attachedImage) return;
   const conv = ensureConv();
-  const meta = modelMeta(conv.model);
-  if (attachedImage && !meta.vision) {
+  const meta = modelMeta(conv.model, providerOf(conv));
+  if (attachedImage && meta.vision === false) {
     showError('Le modèle ' + conv.model + ' ne semble pas accepter les images. Choisis un modèle « vision » dans le sélecteur.');
     return;
   }
@@ -730,7 +953,7 @@ function exportConversation(convArg) {
   let md = '# ' + conv.title + '\n\nExporté le ' + new Date().toLocaleString('fr-FR') + '\n';
   for (const m of conv.messages) {
     if (m.role === 'notice') { md += '\n_' + m.content + '_\n'; continue; }
-    md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + m.model : '')) + '\n\n';
+    md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + (m.provider ? providerInfo(m.provider).label + ' · ' : '') + m.model : '')) + '\n\n';
     if (m.image) md += '_(image jointe)_\n\n';
     if (m.reasoning) md += '<details><summary>Raisonnement</summary>\n\n' + m.reasoning + '\n\n</details>\n\n';
     md += (m.content || '') + '\n';
@@ -809,18 +1032,26 @@ function sideContextMessages(conv) {
 async function generateSide() {
   const conv = activeConv();
   if (!conv || sideStreaming) return;
-  const key = getKey();
+  const side = ensureSide(conv);
+  const prov = side.provider;
+  const info = providerInfo(prov);
+  const key = getKey(prov);
   if (!key) {
-    showSideError('Ajoute d’abord ta clé API Inferway : carte « Clé API » en bas à gauche.');
+    showSideError('Ajoute d’abord ta clé API ' + info.label + ' : carte « Clé API » en bas à gauche.');
     openModal('#settings-modal'); renderKeyStatus();
     return;
   }
+  if (!side.model) {
+    showSideError('Choisis d’abord un modèle ' + info.label + ' pour le chat latéral.');
+    modalProvider = prov; modelTarget = 'side';
+    openModal('#model-modal'); renderModelList();
+    return;
+  }
   $('#side-error').hidden = true;
-  const side = ensureSide(conv);
   sideStreaming = true;
   sideAbortCtrl = new AbortController();
   $('#side-send').hidden = true; $('#side-stop').hidden = false;
-  const assistant = { role: 'assistant', content: '', reasoning: '', model: side.model };
+  const assistant = { role: 'assistant', content: '', reasoning: '', provider: prov, model: side.model };
   side.messages.push(assistant);
   renderSide();
   const paint = () => {
@@ -834,17 +1065,18 @@ async function generateSide() {
     const box = $('#side-messages'); box.scrollTop = box.scrollHeight;
   };
   paint();
-  const payload = { model: side.model, stream: true,
+  let payload = { model: side.model, stream: true,
     messages: sideContextMessages({ ...conv, side: { ...side, messages: side.messages.slice(0, -1) } }) };
   if (typeof conv.temperature === 'number') payload.temperature = conv.temperature;
   payload.reasoning_effort = side.effort === 'ultra' ? 'high' : (side.effort || 'high');
   let attempt = 0;
+  let strippedOptional = false;
   try {
     for (;;) {
       attempt++;
       let res;
       try {
-        res = await fetch(API_BASE + '/chat/completions', {
+        res = await fetch(info.base + '/chat/completions', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
           body: JSON.stringify(payload), signal: sideAbortCtrl.signal,
@@ -852,20 +1084,27 @@ async function generateSide() {
       } catch (e) {
         if (e.name === 'AbortError') throw e;
         if (attempt < 3) { await sleep(700 * attempt); continue; }
-        throw new Error('Connexion à api.inferway.ai impossible. Vérifie ta connexion internet puis réessaie.');
+        throw new Error('Connexion à ' + info.host + ' impossible (réseau ou CORS). Vérifie ta connexion puis réessaie.');
       }
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
+        if (res.status === 400 && !strippedOptional && !assistant.content &&
+            (payload.reasoning_effort || payload.temperature != null)) {
+          strippedOptional = true;
+          payload = { model: payload.model, messages: payload.messages, stream: true };
+          continue;
+        }
         if ((res.status === 429 || res.status >= 500) && attempt < 3 && !assistant.content) {
           await sleep(900 * attempt); continue;
         }
-        throw new Error(errorMessage(res.status, txt));
+        throw new Error(errorMessage(res.status, txt, prov));
       }
-      if (!res.body) {
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.body || ctype.includes('application/json')) {
         const data = await res.json();
         const msg = data.choices && data.choices[0] && data.choices[0].message;
-        assistant.content = (msg && msg.content) || '';
-        assistant.reasoning = (msg && msg.reasoning_content) || '';
+        assistant.content = extractContent(msg && msg.content);
+        assistant.reasoning = (msg && (msg.reasoning_content || msg.reasoning)) || '';
         if (data.usage) assistant.usage = normUsage(data.usage);
         break;
       }
@@ -887,7 +1126,7 @@ async function generateSide() {
           if (json.usage) assistant.usage = normUsage(json.usage);
           const delta = json.choices && json.choices[0] && json.choices[0].delta;
           if (!delta) continue;
-          if (delta.reasoning_content) assistant.reasoning += delta.reasoning_content;
+          if (delta.reasoning_content || delta.reasoning) assistant.reasoning += (delta.reasoning_content || delta.reasoning);
           if (delta.content) assistant.content += delta.content;
           paint();
         }
@@ -905,8 +1144,8 @@ async function generateSide() {
       return;
     }
   }
-  const meta = modelMeta(assistant.model);
-  if (assistant.usage && meta.priceIn != null) {
+  const meta = modelMeta(assistant.model, assistant.provider);
+  if (assistant.usage && meta.priceIn != null && meta.priceOut != null) {
     assistant.cost = (assistant.usage.prompt * meta.priceIn + assistant.usage.completion * meta.priceOut) / 1e6;
     sessionTokens += assistant.usage.total; sessionCost += assistant.cost;
   } else if (assistant.usage) {
@@ -925,8 +1164,8 @@ function sendSideMessage() {
   const text = input.value.trim();
   if (!text && !sideAttachedImage) return;
   const conv = ensureConv();
-  const meta = modelMeta(ensureSide(conv).model);
-  if (sideAttachedImage && !meta.vision) {
+  const meta = modelMeta(ensureSide(conv).model, sideProviderOf(conv));
+  if (sideAttachedImage && meta.vision === false) {
     showSideError('Le modèle latéral ' + ensureSide(conv).model + ' ne semble pas accepter les images. Choisis un modèle « vision ».');
     return;
   }
@@ -972,9 +1211,11 @@ function autoGrow(el) {
 /* ---------------- Événements ---------------- */
 function init() {
   if (!conversations.length) {
-    const conv = { id: uid(), title: 'Nouvelle conversation', model: DEFAULT_MODEL, system: '',
+    const conv = { id: uid(), title: 'Nouvelle conversation', provider: activeProvider,
+      model: defaultModelFor(activeProvider), system: '',
       temperature: 0.7, maxTokens: '', reasoningEffort: 'high', messages: [],
-      side: { model: DEFAULT_MODEL, effort: 'ultra', messages: [] },
+      side: { provider: activeProvider, model: defaultModelFor(activeProvider),
+        effort: 'ultra', messages: [] },
       createdAt: Date.now(), updatedAt: Date.now() };
     conversations = [conv]; activeId = conv.id; saveConversations();
   }
@@ -988,13 +1229,64 @@ function init() {
 
   const openModelPicker = async (target) => {
     modelTarget = target;
+    const conv = activeConv();
+    modalProvider = target === 'side' && conv ? sideProviderOf(conv)
+      : (conv ? providerOf(conv) : activeProvider);
     openModal('#model-modal'); renderModelList();
-    if (getKey() && !modelsLive) {
-      try { await fetchModels(); renderModelList(); } catch { /* repli déjà affiché */ }
+    if (getKey(modalProvider) && !liveByProvider[modalProvider]) {
+      try { await fetchModels(modalProvider); renderModelButton(); } catch { /* erreur dans la modale */ }
+      renderModelList();
     }
   };
   $('#model-btn').addEventListener('click', () => openModelPicker('main'));
   $('#side-model-btn').addEventListener('click', () => openModelPicker('side'));
+  document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
+    tab.addEventListener('click', async () => {
+      modalProvider = tab.dataset.providerTab;
+      $('#family-filter').value = '';
+      renderModelList();
+      if (getKey(modalProvider) && !liveByProvider[modalProvider]) {
+        try { await fetchModels(modalProvider); renderModelButton(); } catch { /* erreur dans la modale */ }
+        renderModelList();
+      }
+    });
+  });
+  const switchProvider = async (target, prov) => {
+    const conv = ensureConv();
+    if (target === 'side') {
+      const side = ensureSide(conv);
+      if (side.provider !== prov) {
+        side.provider = prov;
+        side.model = defaultModelFor(prov);
+      }
+    } else {
+      const oldProv = providerOf(conv);
+      if (oldProv !== prov) {
+        if (conv.messages.some((x) => x.role !== 'notice')) {
+          conv.messages.push({ role: 'notice', content: 'Changement de fournisseur  ' +
+            providerInfo(oldProv).label + '  →  ' + providerInfo(prov).label });
+        }
+        conv.provider = prov;
+        conv.model = defaultModelFor(prov);
+        activeProvider = prov; localStorage.setItem(LS_PROVIDER, prov);
+      }
+    }
+    conv.updatedAt = Date.now();
+    saveConversations(); renderAll();
+    if (getKey(prov) && !liveByProvider[prov]) {
+      try { await fetchModels(prov); } catch (e) { showError(e.message); }
+      // Après chargement Rev9, modèle par défaut = premier modèle réel si vide.
+      if (target === 'side') {
+        const side = ensureSide(conv);
+        if (side.provider === prov && !side.model) side.model = defaultModelFor(prov);
+      } else if (providerOf(conv) === prov && !conv.model) {
+        conv.model = defaultModelFor(prov);
+      }
+      saveConversations(); renderAll();
+    }
+  };
+  $('#provider-select').addEventListener('change', (e) => switchProvider('main', e.target.value));
+  $('#side-provider-select').addEventListener('change', (e) => switchProvider('side', e.target.value));
   $('#model-search').addEventListener('input', renderModelList);
   $('#family-filter').addEventListener('change', renderModelList);
   document.querySelectorAll('[data-filter]').forEach((chip) => {
@@ -1004,39 +1296,55 @@ function init() {
     });
   });
   $('#btn-refresh-models').addEventListener('click', async () => {
-    if (!getKey()) { showError('Ajoute ta clé API pour charger les modèles en direct depuis GET /v1/models.'); return; }
-    try { await fetchModels(); renderModelList(); }
-    catch (e) { showError('Impossible de charger les modèles en direct (' + e.message + '). Liste vérifiée affichée à la place.'); }
+    if (!getKey(modalProvider)) {
+      showError('Ajoute ta clé ' + providerInfo(modalProvider).label +
+        ' pour charger les modèles en direct depuis GET /v1/models.');
+      return;
+    }
+    try { await fetchModels(modalProvider); renderModelList(); renderModelButton(); }
+    catch (e) { renderModelList(); showError(e.message); }
   });
 
   $('#btn-settings').addEventListener('click', () => { openModal('#settings-modal'); renderKeyStatus(); });
-  $('#btn-save-key').addEventListener('click', async () => {
-    const v = $('#key-input').value.trim();
-    if (!v) { $('#key-status').textContent = 'Colle d’abord ta clé dans le champ.'; return; }
-    localStorage.setItem(LS_KEY, v);
-    $('#key-status').textContent = 'Clé enregistrée dans ce navigateur. Test en cours…';
-    try {
-      const n = await testKey(v);
-      $('#key-status').textContent = 'Clé valide ✓ — ' + n + ' modèles accessibles avec ta clé.';
-      await fetchModels().catch(() => {});
-      renderWelcome();
-    } catch (e) { $('#key-status').textContent = e.message; }
-    renderKeyStatusKeep();
-  });
-  $('#btn-test-key').addEventListener('click', async () => {
-    const v = $('#key-input').value.trim() || getKey();
-    if (!v) { $('#key-status').textContent = 'Aucune clé à tester : colle ta clé d’abord.'; return; }
-    $('#key-status').textContent = 'Test en cours…';
-    try {
-      const n = await testKey(v);
-      $('#key-status').textContent = 'Clé valide ✓ — ' + n + ' modèles accessibles avec ta clé.';
-    } catch (e) { $('#key-status').textContent = e.message; }
-  });
-  $('#btn-delete-key').addEventListener('click', () => {
-    localStorage.removeItem(LS_KEY); modelsLive = false; models = FALLBACK_MODELS.slice();
-    renderKeyStatus(); renderWelcome();
-    $('#key-status').textContent = 'Clé supprimée de ce navigateur.';
-  });
+  for (const prov of Object.keys(PROVIDERS)) {
+    const prefix = prov === 'rev9' ? '#rev9-' : '#';
+    $(prefix + 'btn-save-key').addEventListener('click', async () => {
+      const { input, status } = keyEls(prov);
+      const v = input.value.trim();
+      if (!v) { status.textContent = 'Colle d’abord ta clé dans le champ.'; return; }
+      localStorage.setItem(providerInfo(prov).lsKey, v);
+      status.textContent = 'Clé enregistrée dans ce navigateur. Test en cours…';
+      try {
+        const n = await testKey(v, prov);
+        status.textContent = 'Clé valide ✓ — ' + n + ' modèles accessibles avec ta clé ' +
+          providerInfo(prov).label + '.';
+        await fetchModels(prov).catch(() => {});
+        renderWelcome(); renderModelButton(); renderConvList();
+      } catch (e) { status.textContent = e.message; }
+      input.value = '';
+      input.placeholder = '•••••••••••• (clé déjà enregistrée)';
+    });
+    $(prefix + 'btn-test-key').addEventListener('click', async () => {
+      const { input, status } = keyEls(prov);
+      const v = input.value.trim() || getKey(prov);
+      if (!v) { status.textContent = 'Aucune clé à tester : colle ta clé d’abord.'; return; }
+      status.textContent = 'Test en cours…';
+      try {
+        const n = await testKey(v, prov);
+        status.textContent = 'Clé valide ✓ — ' + n + ' modèles accessibles avec ta clé ' +
+          providerInfo(prov).label + '.';
+      } catch (e) { status.textContent = e.message; }
+    });
+    $(prefix + 'btn-delete-key').addEventListener('click', () => {
+      const { status } = keyEls(prov);
+      localStorage.removeItem(providerInfo(prov).lsKey);
+      liveByProvider[prov] = false; errorByProvider[prov] = '';
+      if (prov === 'rev9') modelsByProvider.rev9 = [];
+      else modelsByProvider.inferway = FALLBACK_MODELS.slice();
+      renderKeyStatus(); renderWelcome(); renderModelButton();
+      status.textContent = 'Clé ' + providerInfo(prov).label + ' supprimée de ce navigateur.';
+    });
+  }
 
   $('#btn-conv-settings').addEventListener('click', () => {
     const conv = ensureConv();
@@ -1150,11 +1458,10 @@ function init() {
     }
   });
 
-  if (getKey()) fetchModels().then(() => renderModelButton()).catch(() => {});
-}
-function renderKeyStatusKeep() {
-  // Après enregistrement, vide le champ sans écraser le message de statut.
-  $('#key-input').value = '';
-  $('#key-input').placeholder = '•••••••••••• (clé déjà enregistrée)';
+  for (const prov of Object.keys(PROVIDERS)) {
+    if (getKey(prov)) fetchModels(prov)
+      .then(() => { renderModelButton(); renderConvList(); })
+      .catch(() => { renderModelButton(); });
+  }
 }
 document.addEventListener('DOMContentLoaded', init);
