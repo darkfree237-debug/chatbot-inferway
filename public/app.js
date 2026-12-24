@@ -5,9 +5,10 @@
    les appels navigateur : il passe par le proxy même origine de cette app
    (/api/proxy/*), qui transmet la clé au service sans la stocker ni la
    journaliser. Aucun catalogue inventé : modèles lus en direct avec la clé. */
-const LS_CONVS = 'cartel_ai_conversations_v1';
-const LS_ACTIVE = 'cartel_ai_active_conversation';
-const LS_PROVIDER = 'cartel_ai_provider';
+const GUEST_MODE = window.location.pathname === '/invite' || window.location.pathname === '/invite/';
+const LS_CONVS = GUEST_MODE ? 'cartel_ai_guest_conversations_v1' : 'cartel_ai_conversations_v1';
+const LS_ACTIVE = GUEST_MODE ? 'cartel_ai_guest_active_conversation' : 'cartel_ai_active_conversation';
+const LS_PROVIDER = GUEST_MODE ? 'cartel_ai_guest_provider' : 'cartel_ai_provider';
 const FREE_MODELS = ['qwen/qwen4-35b-a3b', 'qwen/qwen4-35b-a3b-uncensored'];
 const PROVIDERS = {
   standard: { id: 'standard', label: 'Cartel Standard', base: 'https://api.inferway.ai/v1',
@@ -46,7 +47,7 @@ function migrateLegacyStorage() {
       localStorage.setItem(LS_PROVIDER, normalizeProviderId(savedProvider));
   } catch { /* stockage indisponible : l’app reste utilisable en mémoire */ }
 }
-migrateLegacyStorage();
+if (!GUEST_MODE) migrateLegacyStorage();
 /* Neutralise toute marque de service dans les libellés générés, les
    identifiants de modèles affichés et les détails d’erreur renvoyés. */
 function publicText(value) {
@@ -63,6 +64,7 @@ function providerInfo(id) { return PROVIDERS[normalizeProviderId(id)]; }
 /* Endpoints par accès : direct navigateur pour Standard, proxy même
    origine pour Pro (le service Pro bloque les appels navigateur). */
 function modelsRequest(info, key) {
+  if (GUEST_MODE) return fetch('/api/guest/models', { credentials: 'same-origin' });
   if (info.proxy) return fetch('/api/proxy/models', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -71,6 +73,12 @@ function modelsRequest(info, key) {
   return fetch(info.base + '/models', { headers: { Authorization: 'Bearer ' + key } });
 }
 function chatRequest(info, key, payload, signal) {
+  if (GUEST_MODE) return fetch('/api/guest/chat', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
+  });
   if (info.proxy) return fetch('/api/proxy/chat', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -218,6 +226,10 @@ let modelFilter = 'all';
 let modelTarget = 'main'; // 'main' | 'side' : quel sélecteur le modal alimente
 let sideStreaming = false;
 let sideAbortCtrl = null;
+let guestSettings = null;
+let guestHeartbeatTimer = null;
+let guestModelsLive = false;
+let guestEnabledKnown = true;
 
 const ROBOT_SVG = '<svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
 const CHAT_ICO = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></svg>';
@@ -293,7 +305,7 @@ function saveConversations() {
   catch (e) { showError('Stockage local plein : supprime d’anciennes conversations ou des images jointes.'); }
   if (activeId) localStorage.setItem(LS_ACTIVE, activeId);
 }
-function getKey(provider) { return localStorage.getItem(providerInfo(provider || activeProvider).lsKey) || ''; }
+function getKey(provider) { return GUEST_MODE ? '' : (localStorage.getItem(providerInfo(provider || activeProvider).lsKey) || ''); }
 function activeConv() { return conversations.find((c) => c.id === activeId) || null; }
 function modelMeta(id, provider) {
   const prov = provider || activeProvider;
@@ -420,7 +432,7 @@ function renderConvList() {
       row.setAttribute('role', 'button'); row.tabIndex = 0;
       row.innerHTML = '<span class="conv-ico">' + CHAT_ICO + '</span>' +
         '<span class="conv-txt"><span class="t" title="' + esc(c.title) + '">' + esc(c.title) + '</span>' +
-        '<span class="sub">' + esc(providerInfo(providerOf(c)).label + ' · ' + (shortModel(c.model) || 'modèle à choisir')) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
+        '<span class="sub">' + esc((GUEST_MODE ? '' : providerInfo(providerOf(c)).label + ' · ') + (shortModel(c.model) || 'modèle à choisir')) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
         '<button class="dots" aria-label="Options de la conversation" aria-haspopup="menu">···</button>';
       const open = () => { activeId = c.id; saveConversations(); renderAll(); closeSidebarMobile(); };
       row.addEventListener('click', (e) => { if (!e.target.closest('.dots,.conv-menu')) open(); });
@@ -467,6 +479,22 @@ function renderWelcome() {
   const prov = conv ? providerOf(conv) : activeProvider;
   const hasKey = !!getKey(prov);
   const empty = !conv || conv.messages.filter((m) => m.role !== 'notice').length === 0;
+  if (GUEST_MODE) {
+    $('#welcome').innerHTML = empty ? `
+    <div class="hero">
+      <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
+      <h1>Cartel AI</h1>
+      <p>Bienvenue dans ton espace invité. Tes conversations restent sur cet appareil,
+      dans une session séparée. Choisis un modèle autorisé dans la barre de saisie,
+      puis pose ta première question.</p>
+      <div class="cards">
+        <div class="card"><b>1 · Aucune inscription</b><span>Ton code d’accès suffit. Il reste mémorisé sur cet appareil pendant la durée autorisée.</span></div>
+        <div class="card"><b>2 · Modèles autorisés</b><span>Seuls les modèles ouverts par l’administrateur apparaissent dans le sélecteur.</span></div>
+        <div class="card"><b>3 · Discute</b><span>Streaming, code copiable, images si le modèle les accepte et chat latéral pour explorer le contexte.</span></div>
+      </div>
+    </div>` : '';
+    return;
+  }
   $('#welcome').innerHTML = empty ? `
     <div class="hero">
       <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
@@ -499,7 +527,7 @@ function reasoningHtml(reasoning, open) {
 }
 function metaBadges(m) {
   const out = [];
-  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc((m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model)) + '</span>');
+  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc((!GUEST_MODE && m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model)) + '</span>');
   if (m.usage) out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_TOKENS + '</span>' + fmtInt(m.usage.total) + ' tokens</span>');
   if (typeof m.cost === 'number') {
     const free = isFree(m.model, m.provider);
@@ -598,16 +626,18 @@ function renderModelButton() {
   if (provSel) provSel.value = prov;
   $('#model-btn-name').textContent = id
     ? (window.innerWidth <= 640 ? shortModel(id) : displayModelId(id)) : 'Choisir un modèle';
-  $('#model-btn').title = id
-    ? 'Choisir le modèle ' + providerInfo(prov).label + ' — actuel : ' + displayModelId(id)
-    : 'Choisir le modèle ' + providerInfo(prov).label + ' — ajoute ta clé pour charger la liste';
+  $('#model-btn').title = GUEST_MODE
+    ? (id ? 'Choisir un modèle autorisé — actuel : ' + displayModelId(id) : 'Choisir un modèle autorisé')
+    : (id
+      ? 'Choisir le modèle ' + providerInfo(prov).label + ' — actuel : ' + displayModelId(id)
+      : 'Choisir le modèle ' + providerInfo(prov).label + ' — ajoute ta clé pour charger la liste');
   const badge = $('#model-btn-badge');
   const meta = modelMeta(id, prov);
   const dot = document.querySelector('#model-btn .dot-sep');
   if (id && isFree(id, prov)) {
     badge.textContent = 'gratuit'; badge.className = 'model-badge free';
     badge.style.display = ''; if (dot) dot.style.display = '';
-  } else if (id && meta.priceIn != null) {
+  } else if (!GUEST_MODE && id && meta.priceIn != null) {
     badge.textContent = meta.priceIn + ' $/M'; badge.className = 'model-badge paid';
     badge.style.display = ''; if (dot) dot.style.display = '';
   } else {
@@ -621,9 +651,12 @@ function renderModelButton() {
     const sideProvSel = $('#side-provider-select');
     if (sideProvSel) sideProvSel.value = side.provider;
     $('#side-model-name').textContent = side.model ? shortModel(side.model) : 'Choisir un modèle';
-    $('#side-model-btn').title = side.model
-      ? 'Modèle du chat latéral (' + providerInfo(side.provider).label + ') — actuel : ' + displayModelId(side.model)
-      : 'Modèle du chat latéral — à choisir';
+    $('#side-model-btn').title = GUEST_MODE
+      ? (side.model ? 'Modèle autorisé du chat latéral — actuel : ' + displayModelId(side.model)
+        : 'Modèle du chat latéral — à choisir')
+      : (side.model
+        ? 'Modèle du chat latéral (' + providerInfo(side.provider).label + ') — actuel : ' + displayModelId(side.model)
+        : 'Modèle du chat latéral — à choisir');
     $('#side-effort').value = side.effort || 'ultra';
   }
 }
@@ -646,8 +679,168 @@ function showError(text, retryFn) {
 }
 function hideError() { $('#error-banner').hidden = true; }
 
+
+/* ---------------- Session invité ---------------- */
+function applyGuestUi() {
+  if (!GUEST_MODE) return;
+  document.body.classList.add('guest-mode');
+  const card = $('#guest-card');
+  if (card) card.hidden = false;
+  const settings = $('#settings-modal');
+  if (settings) settings.hidden = true;
+}
+function showGuestLogin(message) {
+  if (!GUEST_MODE) return;
+  const overlay = $('#guest-login');
+  if (overlay) overlay.hidden = false;
+  const error = $('#guest-login-error');
+  if (error) error.textContent = message || '';
+  const input = $('#guest-code');
+  if (input) setTimeout(() => input.focus(), 50);
+}
+function hideGuestLogin() {
+  const overlay = $('#guest-login');
+  if (overlay) overlay.hidden = true;
+  const error = $('#guest-login-error');
+  if (error) error.textContent = '';
+}
+async function guestJson(path, options) {
+  const res = await fetch(path, Object.assign({
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+  }, options || {}));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data && data.error && data.error.message
+      ? data.error.message : 'Erreur du serveur (' + res.status + ').');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+function ensureGuestModelSelection() {
+  if (!GUEST_MODE) return;
+  const available = [];
+  for (const access of ['standard', 'pro']) {
+    for (const model of modelsFor(access)) available.push({ access, id: model.id });
+  }
+  if (!available.length) return;
+  for (const conv of conversations) {
+    if (!available.some((item) => item.access === providerOf(conv) && item.id === conv.model)) {
+      conv.provider = available[0].access;
+      conv.model = available[0].id;
+    }
+    const side = ensureSide(conv);
+    if (!available.some((item) => item.access === side.provider && item.id === side.model)) {
+      side.provider = available[0].access;
+      side.model = available[0].id;
+    }
+  }
+  const conv = activeConv();
+  if (conv) {
+    activeProvider = providerOf(conv);
+    localStorage.setItem(LS_PROVIDER, activeProvider);
+  }
+  saveConversations();
+}
+async function fetchGuestModels() {
+  let data;
+  try {
+    data = await guestJson('/api/guest/models');
+  } catch (error) {
+    guestModelsLive = false;
+    if (guestSettings && Array.isArray(guestSettings.allowedModels)) {
+      const access = guestSettings.allowedAccess && guestSettings.allowedAccess.pro &&
+        !guestSettings.allowedAccess.standard ? 'pro' : 'standard';
+      modelsByProvider.standard = access === 'standard'
+        ? guestSettings.allowedModels.map((id) => normalizeModel({ id }, 'standard')).filter(Boolean) : [];
+      modelsByProvider.pro = access === 'pro'
+        ? guestSettings.allowedModels.map((id) => normalizeModel({ id }, 'pro')).filter(Boolean) : [];
+      ensureGuestModelSelection();
+    }
+    throw error;
+  }
+  const accesses = data.accesses || {};
+  for (const access of ['standard', 'pro']) {
+    const ids = Array.isArray(accesses[access]) ? accesses[access] : [];
+    modelsByProvider[access] = ids
+      .map((id) => normalizeModel({ id }, access)).filter(Boolean);
+    liveByProvider[access] = true;
+    errorByProvider[access] = '';
+  }
+  if (data.allowedModels || data.allowedAccess) {
+    guestSettings = Object.assign({}, guestSettings || {}, {
+      allowedModels: data.allowedModels || (guestSettings && guestSettings.allowedModels) || [],
+      allowedAccess: data.allowedAccess || (guestSettings && guestSettings.allowedAccess) || {},
+    });
+  }
+  guestModelsLive = true;
+  ensureGuestModelSelection();
+  return true;
+}
+async function guestHeartbeat() {
+  if (!GUEST_MODE) return;
+  try {
+    const data = await guestJson('/api/guest/heartbeat', { method: 'POST', body: '{}' });
+    if (data.settings) guestSettings = data.settings;
+    if (data.enabled === false && guestEnabledKnown) {
+      guestEnabledKnown = false;
+      showError('L’accès invité est temporairement coupé par l’administrateur.');
+    } else if (data.enabled !== false) {
+      guestEnabledKnown = true;
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      stopGuestHeartbeat();
+      showGuestLogin('Ta session invité a expiré ou a été révoquée. Entre à nouveau le code d’accès.');
+    }
+  }
+}
+function startGuestHeartbeat() {
+  if (!GUEST_MODE || guestHeartbeatTimer) return;
+  guestHeartbeat();
+  guestHeartbeatTimer = setInterval(guestHeartbeat, 15000);
+}
+function stopGuestHeartbeat() {
+  if (guestHeartbeatTimer) clearInterval(guestHeartbeatTimer);
+  guestHeartbeatTimer = null;
+}
+async function afterGuestLogin(data) {
+  if (data && data.settings) guestSettings = data.settings;
+  guestEnabledKnown = !data || data.enabled !== false;
+  hideGuestLogin();
+  startGuestHeartbeat();
+  try {
+    await fetchGuestModels();
+  } catch (error) {
+    showError(error.message || 'Impossible de charger les modèles autorisés.');
+  }
+  renderAll();
+}
+async function checkGuestSession() {
+  if (!GUEST_MODE) return;
+  applyGuestUi();
+  try {
+    const data = await guestJson('/api/guest/me');
+    if (data.settings) guestSettings = data.settings;
+    if (!data.configured) {
+      showGuestLogin('L’accès invité n’est pas encore configuré. Réessaie plus tard.');
+      return;
+    }
+    if (!data.authenticated) {
+      showGuestLogin(data.enabled === false
+        ? 'L’accès invité est temporairement coupé.' : '');
+      return;
+    }
+    await afterGuestLogin(data);
+  } catch {
+    showGuestLogin('Impossible de vérifier ta session invité. Vérifie ta connexion puis recharge la page.');
+  }
+}
+
 /* ---------------- Modèles ---------------- */
 async function fetchModels(provider) {
+  if (GUEST_MODE) return fetchGuestModels();
   const prov = provider || activeProvider;
   const info = providerInfo(prov);
   const key = getKey(prov);
@@ -696,17 +889,29 @@ async function fetchModels(provider) {
 function renderModelList() {
   const prov = modalProvider;
   const info = providerInfo(prov);
-  const list0 = modelsFor(prov);
+  const list0 = GUEST_MODE
+    ? ['standard', 'pro'].flatMap((access) =>
+        modelsFor(access).map((model) => Object.assign({}, model, { guestAccess: access })))
+    : modelsFor(prov);
   const q = ($('#model-search').value || '').toLowerCase();
   const fam = $('#family-filter').value;
   const conv = activeConv();
-  const current = modelTarget === 'side' && conv
-    ? (sideProviderOf(conv) === prov ? ensureSide(conv).model : '')
-    : (conv && providerOf(conv) === prov ? conv.model : '');
+  const currentAccess = modelTarget === 'side' && conv ? sideProviderOf(conv)
+    : (conv ? providerOf(conv) : prov);
+  const current = GUEST_MODE
+    ? (modelTarget === 'side' && conv ? ensureSide(conv).model : (conv ? conv.model : ''))
+    : (modelTarget === 'side' && conv
+      ? (sideProviderOf(conv) === prov ? ensureSide(conv).model : '')
+      : (conv && providerOf(conv) === prov ? conv.model : ''));
   document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.providerTab === prov);
   });
-  $('#model-source').textContent = liveByProvider[prov]
+  $('#model-source').textContent = GUEST_MODE
+    ? (list0.length
+      ? list0.length + ' modèle' + (list0.length > 1 ? 's' : '') + ' autorisé' +
+        (list0.length > 1 ? 's' : '') + ' pour ton accès invité.'
+      : 'Aucun modèle autorisé n’est disponible pour le moment.')
+    : (liveByProvider[prov]
     ? list0.length + ' modèles ' + info.label + ' chargés en direct avec ta clé.'
     : (errorByProvider[prov]
       ? errorByProvider[prov]
@@ -714,7 +919,7 @@ function renderModelList() {
         ? 'Liste vérifiée du catalogue Cartel Standard (28 modèles). Ajoute ta clé puis « Actualiser » pour charger la liste en direct.'
         : (getKey(prov)
           ? 'Modèles Cartel Pro pas encore chargés. Clique « Actualiser » pour les charger avec ta clé.'
-          : 'Ajoute ta clé Cartel Pro puis « Actualiser » : la liste vient de ton compte, aucun catalogue n’est inventé.')));
+          : 'Ajoute ta clé Cartel Pro puis « Actualiser » : la liste vient de ton compte, aucun catalogue n’est inventé.'))));
   const families = [...new Set(list0.map((m) => m.family))].sort();
   const sel = $('#family-filter');
   const keep = sel.value;
@@ -743,41 +948,49 @@ function renderModelList() {
   $('#model-list').innerHTML = items.length ? ''
     : '<p class="muted">' + (list0.length
       ? 'Aucun modèle ne correspond aux filtres.'
-      : 'Aucun modèle chargé. Ajoute ta clé ' + info.label + ', puis clique « Actualiser ».') + '</p>';
+      : (GUEST_MODE
+        ? 'Aucun modèle autorisé n’est disponible pour le moment.'
+        : 'Aucun modèle chargé. Ajoute ta clé ' + info.label + ', puis clique « Actualiser ».')) + '</p>';
   for (const m of items) {
     const btn = document.createElement('button');
-    btn.className = 'model-item' + (m.id === current ? ' selected' : '');
+    btn.className = 'model-item' + (m.id === current && (!GUEST_MODE || m.guestAccess === currentAccess) ? ' selected' : '');
     const tags = [m.family, m.ctx ? 'contexte ' + m.ctx : '',
       m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '']
       .filter(Boolean).join(' · ');
-    const price = m.free
+    const price = GUEST_MODE
+      ? (m.free ? '<span class="badge free">gratuit</span>' : '')
+      : (m.free
       ? '<span class="badge free">' + (prov === 'standard' ? 'gratuit · quota 1,5 M/jour' : 'gratuit') + '</span>'
       : (m.priceIn != null && m.priceOut != null
         ? '<span>' + m.priceIn + ' $ / ' + m.priceOut + ' $</span><br><span>par 1 M tokens</span>'
-        : (m.priceIn != null ? '<span>' + m.priceIn + ' $ / 1 M entrée</span>' : ''));
+        : (m.priceIn != null ? '<span>' + m.priceIn + ' $ / 1 M entrée</span>' : '')));
     btn.innerHTML = '<span class="info"><span class="id">' + esc(displayModelId(m.id)) + '</span>' +
       '<span class="sub" style="display:block">' + esc(tags) +
-      (prov === 'standard' && !m.free ? ' · solde requis' : '') + '</span></span>' +
+      (!GUEST_MODE && prov === 'standard' && !m.free ? ' · solde requis' : '') + '</span></span>' +
       '<span class="price">' + price + '</span>';
     btn.addEventListener('click', () => {
       const c = ensureConv();
+      const itemProv = GUEST_MODE ? m.guestAccess : prov;
       if (modelTarget === 'side') {
         const side = ensureSide(c);
-        side.provider = prov; side.model = m.id;
+        side.provider = itemProv; side.model = m.id;
       } else {
         const oldProv = providerOf(c);
-        if ((oldProv !== prov || (c.model && c.model !== m.id)) &&
+        if ((oldProv !== itemProv || (c.model && c.model !== m.id)) &&
             c.messages.some((x) => x.role !== 'notice')) {
-          c.messages.push({ role: 'notice', content: 'Changement de modèle  ' +
-            providerInfo(oldProv).label + ' · ' + (c.model ? displayModelId(c.model) : '—') + '  →  ' +
-            info.label + ' · ' + displayModelId(m.id) });
+          c.messages.push({ role: 'notice', content: GUEST_MODE
+            ? 'Changement de modèle  ' + (c.model ? displayModelId(c.model) : '—') +
+              '  →  ' + displayModelId(m.id)
+            : 'Changement de modèle  ' +
+              providerInfo(oldProv).label + ' · ' + (c.model ? displayModelId(c.model) : '—') + '  →  ' +
+              info.label + ' · ' + displayModelId(m.id) });
         }
-        c.provider = prov; c.model = m.id;
-        activeProvider = prov; localStorage.setItem(LS_PROVIDER, prov);
+        c.provider = itemProv; c.model = m.id;
+        activeProvider = itemProv; localStorage.setItem(LS_PROVIDER, itemProv);
       }
       c.updatedAt = Date.now();
       saveConversations(); renderModelButton(); renderMessages(); renderModelList(); renderConvList();
-      if (prov === 'standard' && !m.free)
+      if (!GUEST_MODE && prov === 'standard' && !m.free)
         showError('Modèle payant sélectionné : ' + displayModelId(m.id) + '. Il demande un solde sur ton compte Cartel Standard (quota gratuit uniquement sur les deux modèles Qwen marqués gratuits).');
       closeModal('#model-modal');
     });
@@ -830,6 +1043,14 @@ function errorMessage(status, bodyText, provider) {
     detail = (j.error && (j.error.message || j.error)) || j.message || '';
     if (typeof detail !== 'string') detail = '';
   } catch { detail = ''; }
+  if (GUEST_MODE) {
+    if (detail) return publicText(detail).slice(0, 320);
+    if (status === 401) return 'Ta session invité a expiré ou a été révoquée. Entre à nouveau le code d’accès.';
+    if (status === 403) return 'Cette demande n’est pas autorisée pour ton accès invité.';
+    if (status === 429) return 'Limite atteinte pour ton accès invité. Réessaie plus tard.';
+    if (status >= 500) return 'Service de discussion indisponible pour le moment. Réessaie dans un moment.';
+    return 'La demande a été refusée (' + status + '). Vérifie le modèle choisi puis réessaie.';
+  }
   const suffix = detail ? ' Détail : ' + publicText(detail).slice(0, 220) : '';
   if (status === 400) return 'Requête invalide pour ' + info.label + ' (400) : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.' + suffix;
   if (status === 401) return 'Clé API ' + info.label + ' invalide ou inconnue (401). Ouvre « Clé API & réglages », vérifie ta clé puis réessaie.' + suffix;
@@ -870,13 +1091,15 @@ async function generate() {
   const prov = providerOf(conv);
   const info = providerInfo(prov);
   const key = getKey(prov);
-  if (!key) {
+  if (!GUEST_MODE && !key) {
     showError('Ajoute d’abord ta clé API ' + info.label + ' : carte « Clé API » en bas à gauche.');
     openModal('#settings-modal'); renderKeyStatus();
     return;
   }
   if (!conv.model) {
-    showError('Choisis d’abord un modèle ' + info.label + ' : la liste se charge depuis ton compte avec ta clé.');
+    showError(GUEST_MODE
+      ? 'Choisis d’abord un modèle autorisé dans le sélecteur.'
+      : 'Choisis d’abord un modèle ' + info.label + ' : la liste se charge depuis ton compte avec ta clé.');
     modalProvider = prov; modelTarget = 'main';
     openModal('#model-modal'); renderModelList();
     return;
@@ -921,7 +1144,7 @@ async function generate() {
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
         // Backoff seulement sur erreurs transitoires documentées.
-        if ([429, 502, 503, 504].includes(res.status) && attempt < 3 && !assistant.content) {
+        if (!GUEST_MODE && [429, 502, 503, 504].includes(res.status) && attempt < 3 && !assistant.content) {
           await sleep(900 * attempt); continue;
         }
         throw new Error(errorMessage(res.status, txt, prov));
@@ -1031,7 +1254,7 @@ function exportConversation(convArg) {
   let md = '# ' + conv.title + '\n\nExporté le ' + new Date().toLocaleString('fr-FR') + '\n';
   for (const m of conv.messages) {
     if (m.role === 'notice') { md += '\n_' + publicText(m.content) + '_\n'; continue; }
-    md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + (m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model) : '')) + '\n\n';
+    md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + (!GUEST_MODE && m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model) : '')) + '\n\n';
     if (m.image) md += '_(image jointe)_\n\n';
     if (m.reasoning) md += '<details><summary>Raisonnement</summary>\n\n' + m.reasoning + '\n\n</details>\n\n';
     md += (m.content || '') + '\n';
@@ -1114,13 +1337,15 @@ async function generateSide() {
   const prov = side.provider;
   const info = providerInfo(prov);
   const key = getKey(prov);
-  if (!key) {
+  if (!GUEST_MODE && !key) {
     showSideError('Ajoute d’abord ta clé API ' + info.label + ' : carte « Clé API » en bas à gauche.');
     openModal('#settings-modal'); renderKeyStatus();
     return;
   }
   if (!side.model) {
-    showSideError('Choisis d’abord un modèle ' + info.label + ' pour le chat latéral.');
+    showSideError(GUEST_MODE
+      ? 'Choisis d’abord un modèle autorisé pour le chat latéral.'
+      : 'Choisis d’abord un modèle ' + info.label + ' pour le chat latéral.');
     modalProvider = prov; modelTarget = 'side';
     openModal('#model-modal'); renderModelList();
     return;
@@ -1162,7 +1387,7 @@ async function generateSide() {
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
         // Backoff seulement sur erreurs transitoires documentées.
-        if ([429, 502, 503, 504].includes(res.status) && attempt < 3 && !assistant.content) {
+        if (!GUEST_MODE && [429, 502, 503, 504].includes(res.status) && attempt < 3 && !assistant.content) {
           await sleep(900 * attempt); continue;
         }
         throw new Error(errorMessage(res.status, txt, prov));
@@ -1287,6 +1512,7 @@ function init() {
       createdAt: Date.now(), updatedAt: Date.now() };
     conversations = [conv]; activeId = conv.id; saveConversations();
   }
+  applyGuestUi();
   renderAll();
 
   $('#btn-new').addEventListener('click', () => { newConversation(); closeSidebarMobile(); });
@@ -1301,7 +1527,10 @@ function init() {
     modalProvider = target === 'side' && conv ? sideProviderOf(conv)
       : (conv ? providerOf(conv) : activeProvider);
     openModal('#model-modal'); renderModelList();
-    if (getKey(modalProvider) && !liveByProvider[modalProvider]) {
+    if (GUEST_MODE && !guestModelsLive) {
+      try { await fetchGuestModels(); renderModelButton(); } catch { /* erreur dans la modale */ }
+      renderModelList();
+    } else if (!GUEST_MODE && getKey(modalProvider) && !liveByProvider[modalProvider]) {
       try { await fetchModels(modalProvider); renderModelButton(); } catch { /* erreur dans la modale */ }
       renderModelList();
     }
@@ -1310,6 +1539,7 @@ function init() {
   $('#side-model-btn').addEventListener('click', () => openModelPicker('side'));
   document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
     tab.addEventListener('click', async () => {
+      if (GUEST_MODE) return;
       modalProvider = tab.dataset.providerTab;
       $('#family-filter').value = '';
       renderModelList();
@@ -1320,6 +1550,7 @@ function init() {
     });
   });
   const switchProvider = async (target, prov) => {
+    if (GUEST_MODE) return;
     const conv = ensureConv();
     if (target === 'side') {
       const side = ensureSide(conv);
@@ -1364,6 +1595,11 @@ function init() {
     });
   });
   $('#btn-refresh-models').addEventListener('click', async () => {
+    if (GUEST_MODE) {
+      try { await fetchGuestModels(); renderModelList(); renderModelButton(); }
+      catch (e) { renderModelList(); showError(e.message); }
+      return;
+    }
     if (!getKey(modalProvider)) {
       showError('Ajoute ta clé ' + providerInfo(modalProvider).label +
         ' pour charger les modèles en direct.');
@@ -1373,7 +1609,7 @@ function init() {
     catch (e) { renderModelList(); showError(e.message); }
   });
 
-  $('#btn-settings').addEventListener('click', () => { openModal('#settings-modal'); renderKeyStatus(); });
+  $('#btn-settings').addEventListener('click', () => { if (GUEST_MODE) return; openModal('#settings-modal'); renderKeyStatus(); });
   for (const prov of Object.keys(PROVIDERS)) {
     const prefix = prov === 'pro' ? '#pro-' : '#';
     $(prefix + 'btn-save-key').addEventListener('click', async () => {
@@ -1470,7 +1706,7 @@ function init() {
     }
   });
 
-  $('#access-badge').addEventListener('click', () => { openModal('#settings-modal'); renderKeyStatus(); });
+  $('#access-badge').addEventListener('click', () => { if (GUEST_MODE) return; openModal('#settings-modal'); renderKeyStatus(); });
   $('#effort-select').addEventListener('change', (e) => {
     const conv = ensureConv(); conv.reasoningEffort = e.target.value; saveConversations();
   });
@@ -1526,10 +1762,38 @@ function init() {
     }
   });
 
-  for (const prov of Object.keys(PROVIDERS)) {
-    if (getKey(prov)) fetchModels(prov)
-      .then(() => { renderModelButton(); renderConvList(); })
-      .catch(() => { renderModelButton(); });
+  if (GUEST_MODE) {
+    const loginForm = $('#guest-login-form');
+    if (loginForm) loginForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const errorEl = $('#guest-login-error');
+      if (errorEl) errorEl.textContent = '';
+      try {
+        const data = await guestJson('/api/guest/login', {
+          method: 'POST',
+          body: JSON.stringify({ code: $('#guest-code').value }),
+        });
+        $('#guest-code').value = '';
+        await afterGuestLogin(data);
+      } catch (error) {
+        if (errorEl) errorEl.textContent = error.message;
+      }
+    });
+    const logoutBtn = $('#btn-guest-logout');
+    if (logoutBtn) logoutBtn.addEventListener('click', async () => {
+      try { await guestJson('/api/guest/logout', { method: 'POST', body: '{}' }); } catch { /* session locale fermée */ }
+      stopGuestHeartbeat();
+      guestModelsLive = false;
+      showGuestLogin('');
+      closeSidebarMobile();
+    });
+    checkGuestSession();
+  } else {
+    for (const prov of Object.keys(PROVIDERS)) {
+      if (getKey(prov)) fetchModels(prov)
+        .then(() => { renderModelButton(); renderConvList(); })
+        .catch(() => { renderModelButton(); });
+    }
   }
 }
 document.addEventListener('DOMContentLoaded', init);

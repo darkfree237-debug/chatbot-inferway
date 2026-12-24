@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v8-proxy-pro">
+<meta name="cartel-ai-version" content="v9-guest-admin">
 <title>Cartel AI — chat multi-modèles</title>
 <meta name="description" content="Cartel AI : chat multi-modèles, deux accès configurables, modèles chargés avec tes propres clés API.">
 <style>
@@ -20,7 +20,7 @@ svg{width:20px;height:20px;flex:0 0 auto}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .code-line{display:flex}.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px}
 </style>
-<!-- Cartel AI v8 — deux accès neutres, proxy même origine pour Cartel Pro, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
+<!-- Cartel AI v9 — mode propriétaire, mode invité sans inscription et dashboard admin, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
      impossible à désynchroniser par le cache ou un déploiement partiel. -->
 <style>
 /* Cartel AI — reproduction fidèle de la référence approuvée (image-900cbaab)
@@ -454,6 +454,26 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
   *,*::before,*::after{animation-duration:.001s!important;transition-duration:.001s!important;scroll-behavior:auto!important}
 }
 body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!important}
+/* ---------- Mode invité : aucun réglage propriétaire visible ---------- */
+body.guest-mode #btn-settings,body.guest-mode #profile,body.guest-mode #access-badge,
+body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!important}
+.guest-card{display:flex;align-items:center;gap:13px;width:100%;text-align:left;
+  background:var(--panel);border:1px solid var(--line-soft);border-radius:15px;padding:14px 15px}
+.guest-card .guest-txt{flex:1;min-width:0}.guest-card strong{display:block;font-size:15.5px}
+.guest-card small{color:var(--muted);font-size:12.5px}
+.guest-logout{border:1px solid var(--line);background:var(--panel2);border-radius:10px;padding:8px 11px;font-size:13px}
+#guest-login{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;
+  background:rgba(7,9,15,.92);backdrop-filter:blur(8px)}
+.guest-login-card{width:min(460px,100%);background:var(--panel);border:1px solid var(--line);
+  border-radius:24px;padding:30px;box-shadow:var(--shadow);animation:rise .3s ease both}
+.guest-login-card .logo-big{width:72px;height:72px;margin:0 auto 18px;display:grid;place-items:center;
+  background:var(--panel2);border:1px solid var(--line-soft);border-radius:21px}
+.guest-login-card h1{text-align:center;margin:0;font-size:30px;letter-spacing:-.02em}
+.guest-login-card p{text-align:center;color:var(--muted);line-height:1.65}
+.guest-login-card .field input{text-align:center;font-size:17px;letter-spacing:.04em}
+.guest-login-card .btn-primary{width:100%}
+#guest-login-error{color:#ff8a8e;text-align:center;min-height:1.5em}
+
 
 @media (min-width:1600px){
   #sidebar{width:444px;flex-basis:444px}
@@ -488,6 +508,11 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
         <span class="avatar-user" aria-hidden="true">D</span>
         <span class="profile-txt"><strong>Dark</strong><small>Standard · Pro</small></span>
         <span class="chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg></span>
+      </div>
+      <div id="guest-card" class="guest-card" hidden>
+        <span class="avatar-user" aria-hidden="true">I</span>
+        <span class="guest-txt"><strong>Accès invité</strong><small>Session privée sur cet appareil</small></span>
+        <button id="btn-guest-logout" class="guest-logout" type="button">Sortir</button>
       </div>
     </div>
   </aside>
@@ -604,7 +629,7 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
       <button class="chip" data-filter="vision">Vision</button>
       <button class="chip" data-filter="reasoning">Raisonnement</button>
       <select id="family-filter" aria-label="Filtrer par famille"><option value="">Toutes les familles</option></select>
-      <button id="btn-refresh-models" class="chip" title="Recharger depuis GET /v1/models">↻ Actualiser</button>
+      <button id="btn-refresh-models" class="chip" title="Recharger la liste des modèles">↻ Actualiser</button>
     </div>
     <div id="model-list"></div>
   </div>
@@ -677,6 +702,21 @@ body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!i
   </div>
 </div>
 
-<script src="/app.js?v=8"></script>
+
+<!-- Accès invité : code unique, aucune inscription -->
+<div id="guest-login" hidden role="dialog" aria-modal="true" aria-labelledby="guest-login-title">
+  <form id="guest-login-form" class="guest-login-card">
+    <div class="logo-big" aria-hidden="true"><svg width="48" height="48" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
+    <h1 id="guest-login-title">Cartel AI</h1>
+    <p>Entre le code d’accès que l’on t’a donné pour commencer à discuter. Aucune inscription n’est nécessaire.</p>
+    <label class="field"><span>Code d’accès invité</span>
+      <input id="guest-code" type="password" autocomplete="one-time-code" required>
+    </label>
+    <p id="guest-login-error" role="alert"></p>
+    <button class="btn-primary" type="submit">Entrer dans le chat</button>
+  </form>
+</div>
+
+<script src="/app.js?v=9"></script>
 </body>
 </html>
