@@ -67,8 +67,27 @@ let modelTarget = 'main'; // 'main' | 'side' : quel sélecteur le modal alimente
 let sideStreaming = false;
 let sideAbortCtrl = null;
 
-const ROBOT_SVG = '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
-const CHAT_ICO = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></svg>';
+const ROBOT_SVG = '<svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
+const CHAT_ICO = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></svg>';
+/* Icônes inline : width/height en attributs, jamais géantes même sans CSS. */
+function ico(w, paths) {
+  return '<svg width="' + w + '" height="' + w + '" viewBox="0 0 24 24" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ' +
+    'aria-hidden="true">' + paths + '</svg>';
+}
+const ICO_COPY = ico(19, '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
+const ICO_COPY_SM = ico(15, '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
+const ICO_LIKE = ico(19, '<path d="M7 11v9H4v-9ZM7 11l4.2-7.2c1.6 0 2.6 1.1 2.4 2.7L13 10h6.2c1.2 0 2 1.1 1.7 2.3l-1.2 5.4c-.2 1.1-1.2 1.9-2.3 1.9H7"/>');
+const ICO_DISLIKE = ico(19, '<path d="M17 13V4h3v9ZM17 13l-4.2 7.2c-1.6 0-2.6-1.1-2.4-2.7L11 14H4.8c-1.2 0-2-1.1-1.7-2.3l1.2-5.4C4.5 5.2 5.5 4.4 6.6 4.4H17"/>');
+const ICO_REGEN = ico(19, '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v4.5h-4.5"/>');
+const ICO_SHARE = ico(19, '<path d="M12 15V4M8 7.5 12 3.5l4 4M5 13v6a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-6"/>');
+const ICO_EDIT = ico(19, '<path d="M16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4Z"/>');
+const ICO_SPARK = ico(18, '<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4Z"/><path d="M19 15.5l.8 2.2 2.2.8-2.2.8L19 21.5l-.8-2.2-2.2-.8 2.2-.8Z"/>');
+const ICO_CHEV = ico(16, '<path d="m6 9 6 6 6-6"/>');
+const ICO_SWAP = ico(16, '<path d="M4 8h13M14 4.5 17.5 8 14 11.5M20 16H7M10 12.5 6.5 16l3.5 3.5"/>');
+const ICO_FILE = ico(16, '<path d="M7 3h7l4 4v13a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V4.5A1.5 1.5 0 0 1 7 3Z"/><path d="M14 3v4h4"/>');
+const ICO_TOKENS = ico(15, '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.2"/>');
+const ICO_COST = ico(15, '<rect x="4" y="6" width="16" height="13" rx="2.5"/><path d="M4 10.5h16M8 15.5h4"/>');
 function shortModel(id){ return String(id||'').split('/').pop(); }
 function relTime(ts){
   const d = Date.now() - (ts||0);
@@ -156,10 +175,13 @@ function renderMarkdown(text) {
         html:'html', css:'css', json:'json', bash:'sh', sh:'sh', php:'php', java:'java',
         c:'c', cpp:'cpp', go:'go', rs:'rs', sql:'sql', yaml:'yml', yml:'yml' }[lang.toLowerCase()];
       const fname = ext ? 'code.' + ext : (lang || 'code');
+      const codeLines = buf.map((l, n) => '<span class="code-line"><span class="ln">' + (n + 1) +
+        '</span><span class="lc">' + highlight(l || ' ') + '</span></span>').join('');
       html += '<div class="code-block"><div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>' +
+        '<span class="file-ico" aria-hidden="true">' + ICO_FILE + '</span>' +
         '<span class="fname">' + esc(fname) + '</span>' +
-        '<button class="copy-code" type="button">⧉ Copier</button></div>' +
-        '<pre><code data-lang="' + esc(lang) + '">' + highlight(buf.join('\n')) + '</code></pre></div>';
+        '<button class="copy-code" type="button">' + ICO_COPY_SM + 'Copier</button></div>' +
+        '<pre><code data-lang="' + esc(lang) + '">' + codeLines + '</code></pre></div>';
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
@@ -255,7 +277,7 @@ function renderConvList() {
 }
 function renderTopTitle() {
   const conv = activeConv();
-  $('#conv-title-top').textContent = conv && conv.messages.length ? conv.title : '';
+  $('#conv-title-top').textContent = ''; // absent de la référence : jamais affiché
 }
 
 function renderWelcome() {
@@ -264,7 +286,7 @@ function renderWelcome() {
   const empty = !conv || conv.messages.filter((m) => m.role !== 'notice').length === 0;
   $('#welcome').innerHTML = empty ? `
     <div class="hero">
-      <div class="logo-big" aria-hidden="true"><svg viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
+      <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
       <h1>Cartel AI</h1>
       <p>Tous les modèles IA, un seul chat. Choisis parmi les 28 modèles Inferway — Qwen, Claude,
       DeepSeek, GPT, Kimi, GLM… Change de modèle en cours de conversation, compare les réponses,
@@ -286,17 +308,18 @@ function reasoningHtml(reasoning, open) {
   if (!reasoning) return '';
   const steps = Math.max(1, reasoning.split(/\n\s*\n/).filter((x) => x.trim()).length);
   return '<details class="reasoning"' + (open ? ' open' : '') + '><summary>' +
-    '<span class="spark" aria-hidden="true">✦</span> Raisonnement <span aria-hidden="true">▾</span>' +
+    '<span class="spark" aria-hidden="true">' + ICO_SPARK + '</span> Raisonnement ' +
+    '<span class="chev-r" aria-hidden="true">' + ICO_CHEV + '</span>' +
     '<span class="steps">' + steps + (steps > 1 ? ' étapes' : ' étape') + '</span></summary>' +
     '<div>' + esc(reasoning) + '</div></details>';
 }
 function metaBadges(m) {
   const out = [];
   if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc(m.model) + '</span>');
-  if (m.usage) out.push('<span class="meta-badge">◉ ' + fmtInt(m.usage.total) + ' tokens</span>');
+  if (m.usage) out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_TOKENS + '</span>' + fmtInt(m.usage.total) + ' tokens</span>');
   if (typeof m.cost === 'number') {
     const free = isFree(m.model);
-    out.push('<span class="meta-badge">▣ ' + (free ? '0,00 $ · gratuit' : '≈ ' + fmtCost(m.cost)) + '</span>');
+    out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_COST + '</span>' + (free ? '0,00 $ · gratuit' : '≈ ' + fmtCost(m.cost)) + '</span>');
   }
   return out.join('');
 }
@@ -312,21 +335,30 @@ function contentWithReasoning(m, open) {
 }
 function msgHtml(m, idx) {
   if (m.role === 'notice') {
-    return '<div class="notice" role="status"><span class="swap" aria-hidden="true">⇄</span>' + esc(m.content) + '</div>';
+    return '<div class="notice" role="status"><span class="swap" aria-hidden="true">' + ICO_SWAP + '</span><span>' + esc(m.content) + '</span></div>';
   }
   if (m.role === 'user') {
     const img = m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe">' : '';
-    return '<article class="msg user"><span class="avatar-user" aria-hidden="true">D</span>' +
+    return '<article class="msg user">' +
       '<div class="body"><div class="bubble">' + img + '<div>' +
       esc(m.content || '').replace(/\n/g, '<br>') + '</div></div>' +
-      '<div class="msg-actions"><button data-mact="copy" data-idx="' + idx + '">⧉ Copier</button>' +
-      '<button data-mact="edit" data-idx="' + idx + '">✎ Modifier</button></div></div></article>';
+      '<div class="msg-actions">' +
+      '<button data-mact="copy" data-idx="' + idx + '" title="Copier" aria-label="Copier">' + ICO_COPY + '</button>' +
+      '<button data-mact="edit" data-idx="' + idx + '" title="Modifier et renvoyer" aria-label="Modifier et renvoyer">' + ICO_EDIT + '</button>' +
+      '</div></div></article>';
   }
   return '<article class="msg assistant"><span class="robot" aria-hidden="true">' + ROBOT_SVG + '</span>' +
     '<div class="body">' + contentWithReasoning(m) +
     '<div class="msg-meta">' + metaBadges(m) + '</div>' +
-    '<div class="msg-actions"><button data-mact="copy" data-idx="' + idx + '">⧉ Copier</button>' +
-    '<button data-mact="regen" data-idx="' + idx + '">↻ Régénérer</button></div></div></article>';
+    '<div class="msg-actions">' +
+    '<button data-mact="copy" data-idx="' + idx + '" title="Copier" aria-label="Copier">' + ICO_COPY + '</button>' +
+    '<button data-mact="like" data-idx="' + idx + '" title="Bonne réponse" aria-label="Bonne réponse"' +
+      (m.feedback === 'like' ? ' class="active"' : '') + '>' + ICO_LIKE + '</button>' +
+    '<button data-mact="dislike" data-idx="' + idx + '" title="Mauvaise réponse" aria-label="Mauvaise réponse"' +
+      (m.feedback === 'dislike' ? ' class="active"' : '') + '>' + ICO_DISLIKE + '</button>' +
+    '<button data-mact="regen" data-idx="' + idx + '" title="Régénérer" aria-label="Régénérer">' + ICO_REGEN + '</button>' +
+    '<button data-mact="share" data-idx="' + idx + '" title="Partager (copie le texte)" aria-label="Partager">' + ICO_SHARE + '</button>' +
+    '</div></div></article>';
 }
 
 function renderMessages() {
@@ -340,8 +372,16 @@ function bindMessageActions() {
     btn.addEventListener('click', () => {
       const conv = activeConv(); if (!conv || streaming) return;
       const idx = Number(btn.dataset.idx); const m = conv.messages[idx]; if (!m) return;
-      if (btn.dataset.mact === 'copy') {
-        navigator.clipboard.writeText(m.content || '').then(() => { btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = '⧉ Copier', 1400); });
+      if (btn.dataset.mact === 'copy' || btn.dataset.mact === 'share') {
+        const done = () => { btn.classList.add('active'); setTimeout(() => btn.classList.remove('active'), 1400); };
+        if (btn.dataset.mact === 'share' && navigator.share) {
+          navigator.share({ title: 'Cartel AI', text: m.content || '' }).catch(() => {});
+        } else {
+          navigator.clipboard.writeText(m.content || '').then(done).catch(() => {});
+        }
+      } else if (btn.dataset.mact === 'like' || btn.dataset.mact === 'dislike') {
+        m.feedback = m.feedback === btn.dataset.mact ? null : btn.dataset.mact;
+        saveConversations(); renderMessages();
       } else if (btn.dataset.mact === 'regen') {
         conv.messages = conv.messages.slice(0, idx); saveConversations(); renderMessages(); generate();
       } else if (btn.dataset.mact === 'edit') {
@@ -357,7 +397,7 @@ function bindMessageActions() {
     btn.addEventListener('click', () => {
       const code = btn.closest('.code-block').querySelector('code');
       navigator.clipboard.writeText(code ? code.textContent : '').then(() => {
-        btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = 'Copier', 1400);
+        const old = btn.innerHTML; btn.textContent = 'Copié ✓'; setTimeout(() => { btn.innerHTML = old; }, 1400);
       });
     });
   });
@@ -714,7 +754,7 @@ function renderSide() {
   const side = conv ? ensureSide(conv) : { messages: [] };
   if (!side.messages.length) {
     box.innerHTML = '<div class="side-empty"><span class="bubble-ico" aria-hidden="true">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="17" cy="11.5" r="1" fill="currentColor" stroke="none"/></svg></span>' +
+      '<svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="17" cy="11.5" r="1" fill="currentColor" stroke="none"/></svg></span>' +
       '<p>Posez une question pour explorer<br>le contexte de cette session.</p></div>';
     return;
   }
@@ -728,7 +768,7 @@ function renderSide() {
     btn.addEventListener('click', () => {
       const code = btn.closest('.code-block').querySelector('code');
       navigator.clipboard.writeText(code ? code.textContent : '').then(() => {
-        btn.textContent = 'Copié ✓'; setTimeout(() => btn.textContent = '⧉ Copier', 1400);
+        const old = btn.innerHTML; btn.textContent = 'Copié ✓'; setTimeout(() => { btn.innerHTML = old; }, 1400);
       });
     });
   });
@@ -1091,12 +1131,9 @@ function init() {
   });
   const sidePanel = $('#side-panel');
   $('#btn-toggle-side').addEventListener('click', () => {
-    if (window.innerWidth <= 1400) {
-      sidePanel.classList.toggle('open');
-      $('#scrim').hidden = !sidePanel.classList.contains('open');
-    } else {
-      sidePanel.classList.toggle('hidden-panel');
-    }
+    // Tiroir fermé par défaut : ne dégrade jamais le rendu principal.
+    sidePanel.classList.toggle('open');
+    $('#scrim').hidden = !sidePanel.classList.contains('open');
   });
   $('#btn-close-side').addEventListener('click', () => {
     sidePanel.classList.remove('open'); $('#scrim').hidden = true;
