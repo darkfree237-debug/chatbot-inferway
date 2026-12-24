@@ -1,8 +1,11 @@
-# Chatbot Inferway — version Altare
+# Cartel AI — version Altare
 
-Chatbot en français utilisant l'API **Inferway** (`https://api.inferway.ai/v1`, compatible OpenAI),
+**Cartel AI** est un chat multi-modèles en français utilisant l'API **Inferway** comme fournisseur (`https://api.inferway.ai/v1`, compatible OpenAI),
 avec sélection entre tous les modèles IA disponibles avec **ta propre clé API**.
-Design sombre premium, streaming mot à mot, historique local, export Markdown.
+Interface sombre fidèle à la maquette approuvée (fond noir charbon, accent rouge corail) :
+colonne conversations groupées par date, chat central, **chat latéral** fonctionnel qui répond
+avec le contexte de la conversation principale sans polluer son historique, streaming mot à mot,
+historique local, export Markdown.
 
 ## Sécurité de la clé API
 
@@ -21,8 +24,14 @@ Design sombre premium, streaming mot à mot, historique local, export Markdown.
   avertissement sur les modèles payants (solde requis).
 - Modèle par défaut : `qwen/qwen4-35b-a3b-uncensored` (quota gratuit 1,5 M tokens/jour,
   comme `qwen/qwen4-35b-a3b`). Les autres modèles demandent un solde Inferway.
-- Conversations multiples sauvegardées localement : renommer, supprimer, rechercher,
-  export Markdown, changement de modèle en cours de conversation avec badge par réponse.
+- Conversations multiples sauvegardées localement, groupées Aujourd'hui / Cette semaine :
+  renommer, supprimer, exporter (menu trois points), recherche, raccourci Ctrl+N,
+  changement de modèle en cours de conversation avec indicateur discret et badges
+  modèle / tokens / coût sous chaque réponse.
+- Chat latéral indépendant : modèle et effort propres (Ultra par défaut), réponses basées
+  sur le contexte de la conversation principale, historique latéral séparé par conversation.
+- Barre de saisie façon maquette : badge Accès complet, sélecteur de modèle avec mention
+  gratuit ou prix, sélecteur d'effort (Élevé par défaut), dictée vocale si le navigateur la supporte.
 - Streaming SSE mot à mot avec bouton arrêter, raisonnement repliable (`reasoning_content`),
   Markdown avec code coloré et boutons copier, régénérer, modifier et renvoyer.
 - Prompt système et réglages par conversation : température, max tokens, effort de raisonnement.
@@ -45,7 +54,9 @@ Le serveur écoute `0.0.0.0:$PORT` (`PORT` vaut 3000 par défaut en local).
 
 ## Déployer sur Altare
 
-Altare App Hosting déploie depuis GitHub, comme l'app CARIMO EMPIRE Pro déjà en ligne :
+Altare App Hosting déploie depuis GitHub. Cartel AI est en ligne sur
+`chatbot-inferway.go.altare.global` depuis le dépôt `darkfree237-debug/chatbot-inferway`
+(auto-déploiement à chaque push sur `main`) ; procédure de création d'une app :
 
 1. Pousse ce dossier dans un dépôt GitHub (fichiers à la racine du dépôt).
 2. Sur [console.altare.gg](https://console.altare.gg) → **Apps** → **Create app** →
@@ -58,22 +69,19 @@ Altare App Hosting déploie depuis GitHub, comme l'app CARIMO EMPIRE Pro déjà 
    automatiquement à chaque push sur `main`.
 6. Aucune variable d'environnement n'est requise : pas de secret côté serveur.
 
-### ⚠️ Limite Always Free : une seule app slot
+### Limite Always Free : une seule app slot
 
-Le compte Altare **Always Free** ne donne qu'**une seule app slot**, déjà utilisée par
-**CARIMO EMPIRE Pro** (`carimo-empire-pro.go.altare.global`). Pour héberger aussi ce
-chatbot, il faudra choisir : remplacer l'app existante, passer à un plan avec plus de
-slots, ou héberger ce chatbot ailleurs (il tourne sur n'importe quel hébergeur Node,
-ou même en ouvrant les fichiers statiques derrière n'importe quel serveur web).
-Ce dépôt est prêt à déployer dès que cette décision est prise ; rien n'a été déployé
-ni poussé automatiquement.
+Le compte Altare **Always Free** ne donne qu'**une seule app slot**. Le 2026-12-24,
+Dark a choisi de remplacer CARIMO EMPIRE Pro par ce chatbot : l'app Altare CARIMO a été
+supprimée (son dépôt GitHub reste intact) et Cartel AI occupe le slot. Héberger une
+deuxième app demanderait un plan avec plus de slots ou un autre hébergeur.
 
 ## Structure
 
 ```
 server.js          Serveur statique Node natif (0.0.0.0:$PORT, en-têtes de sécurité, CSP)
 public/index.html  Interface
-public/styles.css  Design sombre premium, motion, responsive
+public/styles.css  Interface sombre Cartel AI (maquette), motion, responsive
 public/app.js      Logique : modèles, clé locale, streaming SSE, Markdown, historique
 package.json       npm start → node server.js
 ```

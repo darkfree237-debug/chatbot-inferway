@@ -1,5 +1,5 @@
 'use strict';
-/* Chatbot Inferway — serveur statique Node natif, zéro dépendance.
+/* Cartel AI — serveur statique Node natif, zéro dépendance.
    Écoute 0.0.0.0:$PORT (Altare App Hosting / local).
    Aucun proxy : la clé API de l'utilisateur reste dans son navigateur
    et n'est envoyée qu'à https://api.inferway.ai par le navigateur. */
@@ -69,7 +69,7 @@ const server = http.createServer((req, res) => {
     }
 
     if (pathname === '/api/health') {
-      return send(res, 200, JSON.stringify({ ok: true, app: 'chatbot-inferway' }),
+      return send(res, 200, JSON.stringify({ ok: true, app: 'cartel-ai' }),
         'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
     }
 
@@ -110,5 +110,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('Chatbot Inferway en écoute sur 0.0.0.0:' + PORT);
+  console.log('Cartel AI en écoute sur 0.0.0.0:' + PORT);
 });

@@ -1,1 +1,14 @@
-{"description":"Chatbot Inferway — sélection entre tous les modèles IA avec ta propre clé API, déployable sur Altare","engines":{"node":">=20"},"name":"chatbot-inferway","private":true,"scripts":{"dev":"node server.js","start":"node server.js"},"type":"commonjs","version":"1.0.0"}
+{
+  "description": "Cartel AI — chat multi-modèles via l'API Inferway, sélection entre tous les modèles IA avec ta propre clé API, déployable sur Altare",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "cartel-ai",
+  "private": true,
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "type": "commonjs",
+  "version": "1.1.0"
+}
