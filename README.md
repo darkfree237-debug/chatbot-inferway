@@ -1,107 +1,243 @@
 # Cartel AI — version Altare
 
-**Cartel AI** est un chat multi-modèles en français, avec **deux accès
-configurables dans la même app** : **Cartel Standard** et **Cartel Pro**.
-Chaque accès utilise ta propre clé API. Même serveur, même slot Altare, même
-interface sombre fidèle à la maquette approuvée : colonne conversations
-groupées par date, chat central, **chat latéral** fonctionnel avec accès et
-modèle indépendants, streaming, historique local, export Markdown.
+**Cartel AI** est un chat multi-modèles en français avec trois surfaces, dans
+la même app et le même slot Altare :
 
-## Sécurité des clés API
+- **Mode propriétaire** (`/`) : interface sombre approuvée, deux accès
+  **Cartel Standard** et **Cartel Pro**, clés saisies dans le navigateur,
+  conversations locales, chat latéral indépendant, streaming et export
+  Markdown. Ce mode est inchangé.
+- **Mode invité** (`/invite`) : tes amis entrent un code d’accès une fois,
+  sans inscription, sans e-mail et sans mot de passe. Ils ne voient ni les
+  clés API, ni les réglages propriétaire, ni ta session, ni tes
+  conversations. Leurs conversations restent dans leur navigateur, dans un
+  espace local séparé.
+- **Dashboard admin** (`/admin`) : connexion par mot de passe, statistiques
+  temps réel, gestion des invités et des limites.
 
-- Une clé par accès, saisie dans l'app (champ masqué, tester, supprimer).
-- Chaque clé est stockée **uniquement dans le navigateur** (`localStorage`,
-  clés séparées Cartel Standard / Cartel Pro).
-- **Cartel Standard** est appelé directement depuis le navigateur, qui
-  autorise CORS : la clé ne transite pas par ce serveur.
-- **Cartel Pro** n'autorise pas les appels navigateur (CORS absent, appels
-  serveur demandés par sa documentation) : l'app passe par un **proxy même
-  origine strictement limité** (`POST /api/proxy/models`,
-  `POST /api/proxy/chat`), relais uniquement vers les deux endpoints fixes du
-  service, même origine vérifiée, corps limité à 2 Mo, 120 requêtes/minute
-  par IP, timeouts, aucune redirection suivie, en-têtes nettoyés. La clé
-  transite en mémoire le temps de la requête : **jamais stockée, jamais
-  journalisée, jamais renvoyée dans une erreur, jamais écrite sur disque**.
-- Aucune variable d'environnement secrète. La CSP limite les appels directs
-  du navigateur au premier service, en plus de l'origine de l'app.
-- Pense à ressaisir tes clés sur chaque appareil/navigateur.
+Aucun nom de fournisseur n’apparaît dans les surfaces invité et admin.
 
-## Accès et modèles
+## Variables d’environnement Altare à saisir
 
-- **Choix de l'accès** dans la barre de saisie (chat principal et chat latéral
-  indépendants), et onglets Cartel Standard / Cartel Pro dans le sélecteur de
-  modèles. Chaque conversation indique son accès et son modèle ; changer
-  d'accès ou de modèle en cours de conversation laisse un indicateur discret
-  dans le fil.
-- **Cartel Standard** : sélecteur rempli en direct depuis le service, repli sur
-  la liste vérifiée des 28 modèles. Modèle par défaut
-  `qwen/qwen4-35b-a3b-uncensored` (quota gratuit 1,5 M tokens/jour, comme
-  `qwen/qwen4-35b-a3b`) ; les autres modèles demandent un solde, prix affichés.
-- **Cartel Pro** : aucun catalogue inventé. Sans clé, état vide honnête ; avec
-  ta clé, modèles lus en direct depuis le service. Prix, contexte et capacités
-  (vision, raisonnement, gratuit) affichés seulement s'ils sont réellement
-  retournés ; coût par réponse calculé seulement si des prix explicites par
-  million de tokens sont fournis.
-- Recherche, filtre par famille, filtres gratuit / vision / raisonnement
-  seulement quand les données retournées les contiennent.
+Saisis ces variables **toi-même dans Altare**. Ne les mets jamais dans GitHub,
+dans le code ou dans un chat.
 
-## Fonctionnalités
+| Variable | Obligatoire | Rôle |
+|---|---:|---|
+| `CARTEL_ADMIN_PASSWORD` | Oui | Mot de passe du dashboard `/admin`. Choisis un mot de passe fort et unique. |
+| `CARTEL_SESSION_SECRET` | Oui | Secret de signature des cookies admin et invité. Au moins 32 caractères aléatoires ; plus long est préférable. |
+| `CARTEL_GUEST_CODE` | Oui | Code invité initial, utilisé seulement à la première initialisation. Choisis un code long, par exemple 12 caractères ou plus. |
+| `CARTEL_STANDARD_API_KEY` | Oui | Clé Cartel Standard utilisée côté serveur pour les invités. |
+| `CARTEL_PRO_API_KEY` | Non | Clé Cartel Pro côté serveur, seulement si tu autorises aussi l’accès Pro aux invités. |
+| `CARTEL_DATA_DIR` | Non | Dossier des données admin. Par défaut `./data`. À pointer vers un disque persistant si Altare en fournit un. |
 
-- Conversations multiples locales, groupées Aujourd'hui / Cette semaine :
-  renommer, supprimer, exporter Markdown, recherche, Ctrl+N, badges accès ·
-  modèle / tokens / coût sous chaque réponse.
-- Chat latéral indépendant : accès, modèle et effort propres (Ultra par
-  défaut), contexte de la conversation principale, historique latéral séparé
-  par conversation.
-- Streaming SSE avec bouton arrêter, repli non-streaming si la réponse est du
-  JSON, raisonnement repliable si le modèle le fournit, Markdown avec code
-  coloré et copier, régénérer, modifier et renvoyer.
-- Prompt système et réglages par conversation, images jointes, dictée vocale
-  si le navigateur la supporte.
-- Erreurs françaises sans nom de service (401, 402, 403, 404, 429, 5xx,
-  réseau/CORS) avec réessayer et backoff ; si un service refuse les paramètres
-  optionnels (400), un retry automatique les retire.
-- Responsive, clavier, mouvement réduit respecté. CSS intégral inline dans
-  `public/index.html` (un seul fichier porte le rendu), JS versionné,
-  anti-cache.
+Si le mot de passe admin, le secret de session, le code invité initial ou la
+clé Standard manque, **le mode invité et le dashboard restent fermés** et le
+mode propriétaire continue de fonctionner comme avant.
 
-## Lancer en local
+Après la première initialisation, le code invité est stocké sous forme hashée
+(scrypt) dans le fichier de données. Changer ensuite `CARTEL_GUEST_CODE` dans
+Altare ne remplace donc pas le code actif : utilise le dashboard pour le
+changer. De même, changer `CARTEL_SESSION_SECRET` invalide les cookies admin
+et invité existants.
+
+## Liens à utiliser
+
+- Propriétaire : `/`
+- Amis invités : **`/invite`** + code d’accès, à transmettre séparément si
+  possible.
+- Administration : **`/admin`** — ne partage jamais ce lien avec le mot de
+  passe admin.
+
+## Limites invité par défaut
+
+| Réglage | Défaut |
+|---|---:|
+| Accès invité | Activé |
+| Appareils invités enregistrés maximum | 10 |
+| Messages par invité et par jour | 30 |
+| Messages invités globaux par jour | 200 |
+| Tokens maximum par réponse | 2 048 |
+| Générations simultanées | 1 par invité, 3 au total |
+| Durée de session invité | 30 jours |
+| Accès autorisé | Cartel Standard seulement |
+| Modèle autorisé | `qwen/qwen4-35b-a3b-uncensored` |
+
+Le chat principal et le chat latéral invités comptent chacun comme une
+génération, et un même invité ne peut en lancer qu'une à la fois. Le plafond de tokens est forcé côté serveur, même si le
+navigateur demande davantage. Un refus de l’amont rembourse le compteur.
+
+Le maximum d’invités compte les **appareils enregistrés** non expirés. Une
+déconnexion invité, une révocation admin ou l’expiration de session libère
+une place.
+
+## Dashboard admin
+
+Le dashboard affiche en temps réel, via SSE avec repli en interrogation toutes
+les 5 secondes :
+
+- personnes en ligne maintenant (heartbeat invité toutes les ~15 secondes,
+  en ligne si activité il y a moins de 45 secondes) ;
+- générations invitées en cours ;
+- appareils enregistrés / maximum ;
+- messages invités du jour ;
+- liste des invités : identifiant court, première et dernière activité,
+  état en ligne, messages du jour et total, révocation individuelle.
+
+Tu peux y modifier immédiatement : activation/coupure de l’accès invité,
+nombre maximum de personnes/appareils, limites quotidiennes par invité et
+globale, tokens maximum, concurrence, durée de session, accès Standard/Pro
+autorisés et modèles autorisés (un par ligne). Tu peux aussi changer le code
+invité, révoquer tous les invités et réinitialiser l’usage du jour.
+
+L’état de configuration n’affiche que des booléens : clé Standard présente ou
+absente, clé Pro présente ou absente. Aucune valeur secrète n’est renvoyée au
+navigateur.
+
+## Révocation et rotation
+
+- **Un appareil** : bouton « Révoquer » dans la liste des invités.
+- **Tout le monde** : « Révoquer tous les invités ». Chaque appareil devra
+  entrer à nouveau le code.
+- **Code fuité** : change le code dans le dashboard, puis révoque tous les
+  invités. Changer le code seul bloque les nouvelles connexions avec l’ancien
+  code, mais ne coupe pas les sessions déjà ouvertes.
+- **Quota menacé** : décoche « Accès invité activé » dans le dashboard ; les
+  générations invitées sont coupées immédiatement.
+- **Clé API compromise** : révoque/rotates la clé chez le service concerné,
+  puis remplace la variable correspondante dans Altare et redéploie.
+- **Mot de passe admin ou secret de session** : remplace la variable dans
+  Altare. Changer le secret de session invalide aussi les sessions invitées.
+
+## Sécurité
+
+### Mode propriétaire
+
+- Une clé par accès, saisie dans l’app et stockée uniquement dans le
+  navigateur (`localStorage`, clés séparées Standard / Pro).
+- Cartel Standard est appelé directement depuis le navigateur.
+- Cartel Pro passe par le proxy même origine strictement limité
+  (`POST /api/proxy/models`, `POST /api/proxy/chat`) : endpoints amont fixes,
+  même origine vérifiée, corps limité à 2 Mo, 120 requêtes/minute par IP,
+  timeouts, aucune redirection suivie. La clé propriétaire transite en
+  mémoire le temps de la requête, sans stockage ni journalisation.
+
+### Mode invité et admin
+
+- Les clés serveur viennent uniquement des variables d’environnement.
+- Le navigateur invité n’appelle que `/api/guest/*` sur la même origine ; le
+  serveur valide session, accès, modèle, messages et taille, injecte la clé
+  et conserve le streaming SSE.
+- Sessions invité aléatoires stockées hashées côté serveur ; cookies
+  `HttpOnly`, `Secure`, `SameSite=Lax`, signés. Cookie admin distinct.
+- Code invité hashé en scrypt, comparaisons à temps constant, limitation des
+  tentatives de code et de login admin par IP.
+- Mutations admin et invité protégées par contrôle même origine.
+- Aucun endpoint amont arbitraire, aucun secret dans les réponses, les logs,
+  le fichier de données ou les tests.
+- Réglages, invités, hash du code et compteurs sont persistés dans
+  `cartel-admin.json` sous `CARTEL_DATA_DIR` ou `./data`, avec écriture
+  atomique. Le dossier `data/` est ignoré par Git.
+
+## Persistance sur Altare : point à vérifier
+
+Le fichier de données doit survivre aux redémarrages et redéploiements pour
+conserver réglages, invités enregistrés, code changé depuis le dashboard et
+compteurs. Si le disque de l’app Altare n’est pas persistant, ces données
+peuvent repartir des valeurs par défaut et du code initial
+`CARTEL_GUEST_CODE`, et les sessions invitées peuvent être invalidées.
+
+Avant de diffuser le lien invité, vérifie donc la persistance réelle du
+disque Altare ou pointe `CARTEL_DATA_DIR` vers le volume persistant fourni
+par la plateforme, si elle en propose un. Ne suppose pas qu’un chemin précis
+existe sans l’avoir confirmé dans ton compte.
+
+## Accès et modèles propriétaire
+
+- Choix de l’accès dans la barre de saisie, chat principal et chat latéral
+  indépendants, onglets Standard / Pro dans le sélecteur de modèles.
+- **Cartel Standard** : sélecteur rempli en direct, repli sur la liste
+  vérifiée des 28 modèles. Modèle par défaut
+  `qwen/qwen4-35b-a3b-uncensored`.
+- **Cartel Pro** : aucun catalogue inventé ; modèles lus en direct avec la
+  clé, prix et capacités seulement s’ils sont réellement retournés.
+- Recherche, filtres par famille, gratuit, vision et raisonnement quand les
+  données les contiennent.
+
+En mode invité, la liste des modèles vient du serveur et est filtrée par les
+accès et modèles autorisés dans le dashboard. Les sélecteurs d’accès
+principal et latéral, les réglages de clés et le profil propriétaire sont
+masqués, et le serveur refuse de toute façon tout modèle ou accès non
+autorisé.
+
+## Lancer et tester en local
 
 Node.js ≥ 20, zéro dépendance npm.
 
 ```bash
 npm start
-# puis ouvrir http://localhost:3000
+# propriétaire : http://localhost:3000/
+# invité      : http://localhost:3000/invite
+# admin       : http://localhost:3000/admin
+npm test
 ```
 
-Serveur `0.0.0.0:$PORT` (3000 par défaut), `GET /api/health` →
-`{"ok":true,"app":"cartel-ai"}`.
+Sans variables `CARTEL_*`, seul le mode propriétaire est actif. Pour tester
+le mode invité en local, définis les variables du tableau ci-dessus avec des
+valeurs de test factices dans ton shell, jamais dans un fichier commité.
+
+Les tests Node utilisent un amont mocké local. L’override d’URL amont
+n’existe que si `NODE_ENV=test` **et** `CARTEL_TEST_MODE=1`, et seulement vers
+`localhost` / `127.0.0.1`. Ne définis jamais ces variables en production.
+
+`GET /api/health` renvoie l’état général et des booléens de configuration,
+sans secret.
+
+## URL publique neutre à configurer sur Altare
+
+Au déploiement, configure côté Altare l'URL neutre
+**`https://cartel-ai.go.altare.global`** (ou le domaine personnalisé choisi),
+puis utilise `https://cartel-ai.go.altare.global/invite` pour les invités et
+`https://cartel-ai.go.altare.global/admin` pour le dashboard. Vérifie la
+nouvelle URL de bout en bout avant de retirer l'ancien nom d'infrastructure
+de l'app et du dépôt.
 
 ## Déployer sur Altare
 
-L'app est déployée depuis son dépôt GitHub, avec auto-déploiement à chaque
-push sur `main` (ressources 1 GiB / 50 % CPU / 2 GiB, Amsterdam). Aucune
-variable d'environnement requise. Le compte Always Free n'a qu'**une seule app
-slot**, occupée par Cartel AI : les deux accès vivent donc dans la même app.
+L’app est déployée depuis son dépôt GitHub, avec auto-déploiement à chaque
+push sur `main`. Avant ou juste après le déploiement de cette version :
+
+1. Saisis les variables `CARTEL_*` requises dans Altare.
+2. Vérifie la persistance du disque ou configure `CARTEL_DATA_DIR`.
+3. Ouvre `/admin`, connecte-toi et contrôle les booléens de configuration.
+4. Ouvre `/invite` dans une fenêtre privée, entre le code et envoie un
+   message de test.
+5. Vérifie dans `/admin` que l’invité apparaît en ligne et que le compteur
+   du jour augmente.
+6. Partage seulement ensuite `/invite` et le code à tes amis.
 
 ## Structure
 
-```
-server.js          Serveur Node natif, statique + proxy Cartel Pro limité, CSP
-public/index.html  Interface complète, CSS intégral inline, meta v8
-public/app.js      Logique deux accès, clés locales, streaming, historique
-package.json       npm start → node server.js
+```text
+server.js                 Serveur Node natif : statique, proxy Pro, invité, admin
+public/index.html         Interface propriétaire + invité, CSS intégral inline
+public/app.js             Logique propriétaire et invité, streaming, historique local
+public/admin.html         Dashboard admin, CSS inline
+public/admin.js           Temps réel SSE, réglages, invités, révocations
+test/guest-admin.test.js  Tests Node avec amont mocké local
+package.json              npm start / npm test, version 1.5.0
+data/                     Données admin locales, ignorées par Git
 ```
 
 ## Limites et inconnues
 
-- Historique et clés dans le navigateur : changer d'appareil = repartir à vide
-  (export Markdown pour conserver les conversations).
-- Prix Cartel Standard vérifiés le 2026-12-24 ; coût estimé depuis les tokens
-  renvoyés.
-- Cartel Pro : documentation officielle lue (base OpenAI, clé `mgw_`,
-  modèles exacts activés par clé sinon 403, 120 req/min, corps 2 Mo, 256
-  messages max, aucun modèle par défaut, appels serveur demandés, CORS
-  absent vérifié par test sans clé). Catalogue réel du compte, prix,
-  contextes, capacités et streaming effectif restent à confirmer avec la
-  vraie clé dans l'app, via le proxy.
+- Historique propriétaire et invité dans chaque navigateur : changer
+  d’appareil repart à vide côté conversations, même si la session invité
+  serveur peut être révoquée ou expirer.
+- Le compteur journalier utilise le jour calendaire `Africa/Douala`.
+- Les prix et quotas des modèles dépendent du compte et du service utilisés ;
+  les limites du dashboard protègent le nombre de générations, pas un coût
+  monétaire exact par modèle.
+- La persistance du disque Altare et le comportement réel avec les vraies
+  clés doivent être vérifiés sur l’environnement déployé ; les tests locaux
+  utilisent uniquement un amont mocké et des secrets factices.

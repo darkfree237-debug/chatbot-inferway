@@ -1,5 +1,5 @@
 {
-  "description": "Cartel AI — chat multi-modèles, deux accès configurables, clés API locales séparées, déployable sur Altare",
+  "description": "Cartel AI — chat multi-modèles, mode propriétaire, accès invité sans inscription et dashboard admin, déployable sur Altare",
   "engines": {
     "node": ">=20"
   },
@@ -7,8 +7,9 @@
   "private": true,
   "scripts": {
     "dev": "node server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/guest-admin.test.js"
   },
   "type": "commonjs",
-  "version": "1.4.0"
+  "version": "1.5.0"
 }

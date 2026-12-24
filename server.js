@@ -11,11 +11,17 @@
      POST /api/proxy/models et POST /api/proxy/chat, relais uniquement vers
      les deux endpoints fixes du service. La clé de l'utilisateur transite
      en mémoire le temps de la requête : jamais stockée, jamais journalisée,
-     jamais renvoyée dans une erreur, jamais écrite sur disque. */
+     jamais renvoyée dans une erreur, jamais écrite sur disque.
+
+   Mode invité (/invite) et dashboard admin (/admin) : secrets uniquement
+   via variables d'environnement CARTEL_*, sessions hashées, limites et
+   statistiques persistées dans un fichier JSON atomique. Sans configuration
+   complète, ces surfaces restent fermées et le mode propriétaire inchangé. */
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { URL } = require('url');
 
 const ROOT = __dirname;
@@ -278,6 +284,1058 @@ function handleProxy(req, res, kind) {
   });
 }
 
+
+/* ---------------- Mode invité + dashboard admin ----------------
+   Secrets uniquement via l'environnement du serveur. Ils ne sont jamais
+   renvoyés, journalisés ni écrits dans le fichier de données. Le fichier
+   JSON ne contient que réglages, hash du code invité, hash des sessions
+   invité et compteurs d'usage. */
+const ENV = {
+  adminPassword: String(process.env.CARTEL_ADMIN_PASSWORD || '').trim(),
+  sessionSecret: String(process.env.CARTEL_SESSION_SECRET || '').trim(),
+  guestCode: String(process.env.CARTEL_GUEST_CODE || '').trim(),
+  standardKey: String(process.env.CARTEL_STANDARD_API_KEY || '').trim(),
+  proKey: String(process.env.CARTEL_PRO_API_KEY || '').trim(),
+};
+const GUEST_CONFIGURED = Boolean(
+  ENV.adminPassword && ENV.sessionSecret.length >= 32 &&
+  ENV.guestCode && ENV.standardKey);
+const ADMIN_CONFIGURED = GUEST_CONFIGURED;
+const DATA_DIR = path.resolve(ROOT, process.env.CARTEL_DATA_DIR || 'data');
+const DATA_FILE = path.join(DATA_DIR, 'cartel-admin.json');
+const GUEST_COOKIE = 'cartel_guest';
+const ADMIN_COOKIE = 'cartel_admin';
+const DEFAULT_SETTINGS = {
+  guestEnabled: true,
+  maxGuests: 10,
+  dailyPerGuest: 30,
+  dailyGlobal: 200,
+  maxOutputTokens: 2048,
+  maxConcurrent: 3,
+  sessionDays: 30,
+  allowedAccess: { standard: true, pro: false },
+  allowedModels: ['qwen/qwen4-35b-a3b-uncensored'],
+};
+const BRAND_WORDS = ['inferway', 'rev9'];
+let activeGenerations = 0;
+const activeGuestGenerations = new Set(); // une génération à la fois par invité
+const adminEventClients = new Set();
+const loginBuckets = new Map();
+
+function clone(value) { return JSON.parse(JSON.stringify(value)); }
+function todayKey() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Douala', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+}
+function containsBrand(value) {
+  const text = String(value || '').toLowerCase();
+  return BRAND_WORDS.some((word) => text.includes(word));
+}
+function scrubSecretsAndBrands(text) {
+  let out = String(text == null ? '' : text);
+  for (const secret of [ENV.standardKey, ENV.proKey, ENV.adminPassword,
+    ENV.sessionSecret, ENV.guestCode]) {
+    if (secret) out = out.split(secret).join('[masqué]');
+  }
+  out = out.replace(/https?:\/\/api\.(?:inferway\.ai|rev9\.top)[^\s"')]+/gi, 'Cartel AI');
+  out = out.replace(/\b(?:inferway|rev9)\b/gi, 'Cartel AI');
+  return out;
+}
+function intInRange(value, min, max, label) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(label + ' doit être un entier entre ' + min + ' et ' + max + '.');
+  }
+  return value;
+}
+function sanitizeSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Réglages invalides.');
+  }
+  const allowedKeys = new Set(Object.keys(DEFAULT_SETTINGS));
+  for (const key of Object.keys(input)) {
+    if (!allowedKeys.has(key)) throw new Error('Réglage inconnu : ' + key + '.');
+  }
+  const merged = Object.assign(clone(DEFAULT_SETTINGS), clone(input));
+  if (typeof merged.guestEnabled !== 'boolean') {
+    throw new Error('L’activation invité doit être un booléen.');
+  }
+  merged.maxGuests = intInRange(merged.maxGuests, 1, 1000, 'Le nombre maximum d’invités');
+  merged.dailyPerGuest = intInRange(merged.dailyPerGuest, 1, 10000, 'La limite quotidienne par invité');
+  merged.dailyGlobal = intInRange(merged.dailyGlobal, 1, 100000, 'La limite quotidienne globale');
+  merged.maxOutputTokens = intInRange(merged.maxOutputTokens, 16, 65536, 'Le plafond de tokens');
+  merged.maxConcurrent = intInRange(merged.maxConcurrent, 1, 50, 'La concurrence maximale');
+  merged.sessionDays = intInRange(merged.sessionDays, 1, 365, 'La durée de session');
+  if (!merged.allowedAccess || typeof merged.allowedAccess !== 'object' ||
+      Array.isArray(merged.allowedAccess) ||
+      typeof merged.allowedAccess.standard !== 'boolean' ||
+      typeof merged.allowedAccess.pro !== 'boolean' ||
+      Object.keys(merged.allowedAccess).some((k) => k !== 'standard' && k !== 'pro')) {
+    throw new Error('Les accès autorisés sont invalides.');
+  }
+  if (!merged.allowedAccess.standard && !merged.allowedAccess.pro) {
+    throw new Error('Autorise au moins un accès pour les invités.');
+  }
+  let models = merged.allowedModels;
+  if (typeof models === 'string') models = models.split(/\r?\n/);
+  if (!Array.isArray(models)) throw new Error('La liste des modèles autorisés est invalide.');
+  models = [...new Set(models.map((m) => String(m || '').trim()).filter(Boolean))];
+  if (!models.length || models.length > 100) {
+    throw new Error('Indique entre 1 et 100 modèles autorisés, un par ligne.');
+  }
+  for (const model of models) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model) || containsBrand(model)) {
+      throw new Error('Modèle autorisé invalide : ' + model + '.');
+    }
+  }
+  merged.allowedModels = models;
+  return merged;
+}
+function hashGuestCode(code) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(String(code), salt, 64,
+    { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  return { algo: 'scrypt', salt: salt.toString('base64'), hash: hash.toString('base64') };
+}
+function verifyGuestCode(code, stored) {
+  if (!stored || stored.algo !== 'scrypt' || !stored.salt || !stored.hash) return false;
+  try {
+    const expected = Buffer.from(stored.hash, 'base64');
+    const actual = crypto.scryptSync(String(code), Buffer.from(stored.salt, 'base64'),
+      expected.length, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  } catch { return false; }
+}
+function timingSafeTextEqual(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+function loadState() {
+  const fresh = () => ({
+    version: 1,
+    settings: clone(DEFAULT_SETTINGS),
+    guestCodeHash: null,
+    guests: [],
+    usage: { date: todayKey(), count: 0 },
+  });
+  let state;
+  try {
+    if (fs.existsSync(DATA_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad-state');
+      state = fresh();
+      state.settings = sanitizeSettings(Object.assign(clone(DEFAULT_SETTINGS),
+        parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}));
+      if (parsed.guestCodeHash && typeof parsed.guestCodeHash === 'object') {
+        state.guestCodeHash = parsed.guestCodeHash;
+      }
+      if (Array.isArray(parsed.guests)) {
+        state.guests = parsed.guests.filter((g) => g && typeof g === 'object' &&
+          typeof g.id === 'string' && typeof g.sessionHash === 'string' &&
+          Number.isFinite(g.createdAt) && Number.isFinite(g.lastSeenAt) &&
+          Number.isFinite(g.expiresAt)).map((g) => ({
+          id: g.id,
+          sessionHash: g.sessionHash,
+          createdAt: g.createdAt,
+          lastSeenAt: g.lastSeenAt,
+          expiresAt: g.expiresAt,
+          usage: g.usage && typeof g.usage === 'object'
+            ? { date: String(g.usage.date || todayKey()),
+                count: Math.max(0, Number(g.usage.count) || 0) }
+            : { date: todayKey(), count: 0 },
+          totalMessages: Math.max(0, Number(g.totalMessages) || 0),
+        }));
+      }
+      if (parsed.usage && typeof parsed.usage === 'object') {
+        state.usage = { date: String(parsed.usage.date || todayKey()),
+          count: Math.max(0, Number(parsed.usage.count) || 0) };
+      }
+    } else {
+      state = fresh();
+    }
+  } catch {
+    // Fichier illisible/corrompu : mode propriétaire inchangé, invité/admin
+    // restent fermés jusqu'à réparation du fichier de données.
+    state = fresh();
+    state.dataError = true;
+  }
+  return state;
+}
+const state = loadState();
+function saveState() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
+  const body = JSON.stringify({
+    version: 1,
+    settings: state.settings,
+    guestCodeHash: state.guestCodeHash,
+    guests: state.guests,
+    usage: state.usage,
+  }, null, 2) + '\n';
+  fs.writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, DATA_FILE);
+  try { fs.chmodSync(DATA_FILE, 0o600); } catch { /* système de fichiers sans chmod */ }
+}
+if (GUEST_CONFIGURED && !state.dataError && !state.guestCodeHash) {
+  try {
+    state.guestCodeHash = hashGuestCode(ENV.guestCode);
+    saveState();
+  } catch {
+    state.dataError = true;
+  }
+}
+function guestReady() {
+  return GUEST_CONFIGURED && !state.dataError && Boolean(state.guestCodeHash);
+}
+function ensureUsageDate() {
+  const today = todayKey();
+  let changed = false;
+  if (state.usage.date !== today) {
+    state.usage = { date: today, count: 0 };
+    changed = true;
+  }
+  for (const guest of state.guests) {
+    if (guest.usage.date !== today) {
+      guest.usage = { date: today, count: 0 };
+      changed = true;
+    }
+  }
+  return changed;
+}
+function pruneGuests() {
+  const now = Date.now();
+  const before = state.guests.length;
+  state.guests = state.guests.filter((g) => g.expiresAt > now);
+  return state.guests.length !== before;
+}
+function refreshState() {
+  const changed = ensureUsageDate() || pruneGuests();
+  if (changed && guestReady()) {
+    try { saveState(); } catch { state.dataError = true; }
+  }
+}
+function sendJson(res, code, value, extra) {
+  send(res, code, JSON.stringify(value), 'application/json; charset=utf-8',
+    Object.assign({ 'Cache-Control': 'no-store' }, extra || {}));
+}
+async function readJson(req, res, limit) {
+  let body;
+  try {
+    body = await readBody(req, limit || 64 * 1024);
+  } catch (err) {
+    if (err && err.code === 'too-big') {
+      sendJsonError(res, 413, 'Requête trop volumineuse.', 'too_large');
+    } else {
+      sendJsonError(res, 400, 'Requête illisible.', 'bad_request');
+    }
+    return null;
+  }
+  if (!body.length) return {};
+  try {
+    const parsed = JSON.parse(body.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad');
+    return parsed;
+  } catch {
+    sendJsonError(res, 400, 'JSON invalide.', 'bad_request');
+    return null;
+  }
+}
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 1) continue;
+    const name = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    try { out[name] = decodeURIComponent(value); } catch { out[name] = value; }
+  }
+  return out;
+}
+function signValue(value) {
+  return crypto.createHmac('sha256', ENV.sessionSecret).update(value).digest('base64url');
+}
+function cookieHeader(name, value, maxAgeSeconds) {
+  return name + '=' + encodeURIComponent(value) +
+    '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=' + Math.max(0, Math.floor(maxAgeSeconds));
+}
+function clearCookieHeader(name) {
+  return name + '=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+}
+function sessionHash(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+function guestFromRequest(req) {
+  if (!guestReady()) return null;
+  refreshState();
+  const raw = parseCookies(req)[GUEST_COOKIE] || '';
+  const parts = raw.split('.');
+  if (parts.length !== 3) return null;
+  const [id, token, signature] = parts;
+  if (!timingSafeTextEqual(signature, signValue(id + '.' + token))) return null;
+  const guest = state.guests.find((g) => g.id === id);
+  if (!guest || guest.expiresAt <= Date.now()) return null;
+  if (!timingSafeTextEqual(guest.sessionHash, sessionHash(token))) return null;
+  return guest;
+}
+function adminFromRequest(req) {
+  if (!ADMIN_CONFIGURED || state.dataError) return false;
+  const raw = parseCookies(req)[ADMIN_COOKIE] || '';
+  const parts = raw.split('.');
+  if (parts.length !== 2) return false;
+  const expires = Number(parts[0]);
+  if (!Number.isFinite(expires) || expires <= Date.now()) return false;
+  return timingSafeTextEqual(parts[1], signValue('admin.' + parts[0]));
+}
+function loginRateLimited(req, kind) {
+  const key = kind + ':' + clientIp(req);
+  const now = Date.now();
+  const bucket = loginBuckets.get(key);
+  if (!bucket || now - bucket.windowStart >= 15 * 60 * 1000) return false;
+  return bucket.failures >= (kind === 'admin' ? 10 : 20);
+}
+function recordLoginFailure(req, kind) {
+  const key = kind + ':' + clientIp(req);
+  const now = Date.now();
+  let bucket = loginBuckets.get(key);
+  if (!bucket || now - bucket.windowStart >= 15 * 60 * 1000) {
+    bucket = { windowStart: now, failures: 0 };
+    loginBuckets.set(key, bucket);
+  }
+  bucket.failures += 1;
+  if (loginBuckets.size > 10000) {
+    for (const [k, v] of loginBuckets) {
+      if (now - v.windowStart >= 15 * 60 * 1000) loginBuckets.delete(k);
+    }
+  }
+}
+function clearLoginFailures(req, kind) {
+  loginBuckets.delete(kind + ':' + clientIp(req));
+}
+function configBooleans() {
+  return {
+    guestConfigured: guestReady(),
+    adminConfigured: ADMIN_CONFIGURED && !state.dataError,
+    standardKeyPresent: Boolean(ENV.standardKey),
+    proKeyPresent: Boolean(ENV.proKey),
+    dataReady: !state.dataError,
+  };
+}
+function publicGuestSettings() {
+  return {
+    guestEnabled: state.settings.guestEnabled,
+    allowedAccess: clone(state.settings.allowedAccess),
+    allowedModels: state.settings.allowedModels.slice(),
+    maxOutputTokens: state.settings.maxOutputTokens,
+    dailyPerGuest: state.settings.dailyPerGuest,
+    sessionDays: state.settings.sessionDays,
+  };
+}
+function guestSummary(guest) {
+  const now = Date.now();
+  return {
+    id: guest.id,
+    shortId: guest.id.slice(0, 8),
+    createdAt: guest.createdAt,
+    lastSeenAt: guest.lastSeenAt,
+    expiresAt: guest.expiresAt,
+    online: now - guest.lastSeenAt < 45000,
+    messagesToday: guest.usage.date === todayKey() ? guest.usage.count : 0,
+    totalMessages: guest.totalMessages,
+    generating: activeGuestGenerations.has(guest.id),
+  };
+}
+function statsPayload() {
+  refreshState();
+  const guests = state.guests.map(guestSummary)
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  return {
+    now: Date.now(),
+    online: guests.filter((g) => g.online).length,
+    activeGenerations,
+    registeredGuests: guests.length,
+    maxGuests: state.settings.maxGuests,
+    messagesToday: state.usage.date === todayKey() ? state.usage.count : 0,
+    settings: clone(state.settings),
+    guests,
+    config: configBooleans(),
+  };
+}
+function notifyAdmin() {
+  if (!adminEventClients.size) return;
+  const payload = 'event: stats\ndata: ' + JSON.stringify(statsPayload()) + '\n\n';
+  for (const client of adminEventClients) {
+    try { client.write(payload); } catch { adminEventClients.delete(client); }
+  }
+}
+setInterval(() => {
+  if (adminEventClients.size) notifyAdmin();
+}, 5000).unref();
+
+function testUpstreamBase() {
+  if (process.env.CARTEL_TEST_MODE !== '1' || process.env.NODE_ENV !== 'test') return null;
+  const raw = String(process.env.CARTEL_TEST_UPSTREAM_URL || '').trim();
+  if (!raw) return null;
+  let parsed;
+  try { parsed = new URL(raw); } catch { return null; }
+  if (!['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  return parsed;
+}
+function upstreamUrl(access, kind) {
+  const testBase = testUpstreamBase();
+  const suffix = kind === 'models' ? '/models' : '/chat/completions';
+  if (testBase) {
+    const basePath = testBase.pathname.replace(/\/+$/, '');
+    return new URL(testBase.origin + basePath + suffix);
+  }
+  if (access === 'pro') {
+    return new URL(kind === 'models'
+      ? 'https://api.rev9.top/v1/models'
+      : 'https://api.rev9.top/v1/chat/completions');
+  }
+  return new URL(kind === 'models'
+    ? 'https://api.inferway.ai/v1/models'
+    : 'https://api.inferway.ai/v1/chat/completions');
+}
+function upstreamKey(access) {
+  return access === 'pro' ? ENV.proKey : ENV.standardKey;
+}
+function requestUpstream(access, kind, payload, callback) {
+  const target = upstreamUrl(access, kind);
+  const key = upstreamKey(access);
+  const body = payload ? Buffer.from(JSON.stringify(payload), 'utf8') : null;
+  const transport = target.protocol === 'http:' ? http : https;
+  const upstreamReq = transport.request({
+    protocol: target.protocol,
+    hostname: target.hostname,
+    port: target.port || (target.protocol === 'http:' ? 80 : 443),
+    path: target.pathname + target.search,
+    method: kind === 'models' ? 'GET' : 'POST',
+    headers: Object.assign(
+      { Authorization: 'Bearer ' + key, Accept: 'application/json, text/event-stream' },
+      body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {}),
+  }, callback);
+  upstreamReq.setTimeout(kind === 'models' ? 30000 : 180000, () => {
+    upstreamReq.destroy(new Error('upstream-timeout'));
+  });
+  if (body) upstreamReq.write(body);
+  upstreamReq.end();
+  return upstreamReq;
+}
+function fetchUpstreamModels(access) {
+  return new Promise((resolve, reject) => {
+    const req = requestUpstream(access, 'models', null, (upstreamRes) => {
+      const chunks = [];
+      let size = 0;
+      upstreamRes.on('data', (chunk) => {
+        size += chunk.length;
+        if (size <= 4 * 1024 * 1024) chunks.push(chunk);
+      });
+      upstreamRes.on('end', () => {
+        const status = upstreamRes.statusCode || 502;
+        if (status < 200 || status >= 300) {
+          const err = new Error('upstream-models');
+          err.status = status;
+          reject(err);
+          return;
+        }
+        try {
+          const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const raw = Array.isArray(data) ? data
+            : (Array.isArray(data.data) ? data.data
+              : (Array.isArray(data.models) ? data.models : []));
+          resolve(raw.map((m) => m && typeof m.id === 'string' ? m.id : '')
+            .filter(Boolean));
+        } catch { reject(new Error('upstream-models-json')); }
+      });
+      upstreamRes.on('error', reject);
+    });
+    req.on('error', reject);
+  });
+}
+function requireGuest(req, res) {
+  if (!guestReady()) {
+    sendJsonError(res, 503, 'L’accès invité n’est pas encore configuré.', 'guest_not_configured');
+    return null;
+  }
+  const guest = guestFromRequest(req);
+  if (!guest) {
+    sendJsonError(res, 401, 'Session invité expirée ou révoquée. Entre à nouveau le code d’accès.', 'guest_unauthorized');
+    return null;
+  }
+  return guest;
+}
+function requireAdmin(req, res) {
+  if (!ADMIN_CONFIGURED || state.dataError) {
+    sendJsonError(res, 503, 'Le dashboard admin n’est pas encore configuré.', 'admin_not_configured');
+    return false;
+  }
+  if (!adminFromRequest(req)) {
+    sendJsonError(res, 401, 'Connexion admin requise.', 'admin_unauthorized');
+    return false;
+  }
+  return true;
+}
+function validateGuestMessages(messages) {
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 256) return null;
+  let totalChars = 0;
+  const clean = [];
+  for (const message of messages) {
+    if (!message || typeof message !== 'object' || Array.isArray(message) ||
+        !['system', 'user', 'assistant'].includes(message.role)) return null;
+    if (typeof message.content === 'string') {
+      if (!message.content.trim() && message.role !== 'assistant') return null;
+      if (message.content.length > 100000) return null;
+      totalChars += message.content.length;
+      clean.push({ role: message.role, content: message.content });
+    } else if (Array.isArray(message.content)) {
+      if (message.role !== 'user' || message.content.length < 1 || message.content.length > 4) return null;
+      const parts = [];
+      for (const part of message.content) {
+        if (!part || typeof part !== 'object') return null;
+        if (part.type === 'text' && typeof part.text === 'string' && part.text.length <= 100000) {
+          totalChars += part.text.length;
+          parts.push({ type: 'text', text: part.text });
+        } else if (part.type === 'image_url' && part.image_url &&
+            typeof part.image_url.url === 'string' &&
+            /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(part.image_url.url) &&
+            part.image_url.url.length <= 1500000) {
+          parts.push({ type: 'image_url', image_url: { url: part.image_url.url } });
+        } else return null;
+      }
+      clean.push({ role: message.role, content: parts });
+    } else return null;
+    if (totalChars > 300000) return null;
+  }
+  return clean;
+}
+
+async function handleGuest(req, res, pathname) {
+  refreshState();
+  if (pathname === '/api/guest/me') {
+    if (req.method !== 'GET') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
+    }
+    const guest = guestReady() ? guestFromRequest(req) : null;
+    return sendJson(res, 200, {
+      authenticated: Boolean(guest),
+      configured: guestReady(),
+      enabled: state.settings.guestEnabled,
+      guest: guest ? guestSummary(guest) : null,
+      settings: publicGuestSettings(),
+    });
+  }
+
+  if (pathname === '/api/guest/login') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    if (!guestReady()) {
+      req.resume();
+      return sendJsonError(res, 503, 'L’accès invité n’est pas encore configuré.', 'guest_not_configured');
+    }
+    if (!state.settings.guestEnabled) {
+      req.resume();
+      return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
+    }
+    if (loginRateLimited(req, 'guest')) {
+      req.resume();
+      return sendJsonError(res, 429, 'Trop de tentatives. Réessaie dans quelques minutes.', 'rate_limited',
+        { 'Retry-After': '900' });
+    }
+    const body = await readJson(req, res, 16 * 1024);
+    if (!body) return;
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!code || code.length > 128 || !verifyGuestCode(code, state.guestCodeHash)) {
+      recordLoginFailure(req, 'guest');
+      return sendJsonError(res, 401, 'Code d’accès incorrect.', 'guest_bad_code');
+    }
+    clearLoginFailures(req, 'guest');
+    let guest = guestFromRequest(req);
+    let setCookie = null;
+    if (!guest) {
+      if (state.guests.length >= state.settings.maxGuests) {
+        return sendJsonError(res, 403,
+          'Le nombre maximum d’appareils invités est atteint. Demande à l’administrateur de libérer une place.',
+          'guest_full');
+      }
+      const now = Date.now();
+      const token = crypto.randomBytes(32).toString('base64url');
+      guest = {
+        id: crypto.randomBytes(6).toString('hex'),
+        sessionHash: sessionHash(token),
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now + state.settings.sessionDays * 24 * 60 * 60 * 1000,
+        usage: { date: todayKey(), count: 0 },
+        totalMessages: 0,
+      };
+      state.guests.push(guest);
+      try { saveState(); } catch {
+        state.guests = state.guests.filter((g) => g !== guest);
+        return sendJsonError(res, 500, 'Impossible d’enregistrer la session invité.', 'server_error');
+      }
+      const value = guest.id + '.' + token;
+      setCookie = cookieHeader(GUEST_COOKIE, value + '.' + signValue(value),
+        state.settings.sessionDays * 24 * 60 * 60);
+    } else {
+      guest.lastSeenAt = Date.now();
+      try { saveState(); } catch { /* session déjà valide en mémoire */ }
+    }
+    notifyAdmin();
+    return sendJson(res, 200, {
+      authenticated: true,
+      guest: guestSummary(guest),
+      settings: publicGuestSettings(),
+    }, setCookie ? { 'Set-Cookie': setCookie } : {});
+  }
+
+  if (pathname === '/api/guest/logout') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    req.resume();
+    const guest = guestReady() ? guestFromRequest(req) : null;
+    if (guest) {
+      state.guests = state.guests.filter((g) => g.id !== guest.id);
+      try { saveState(); } catch { /* cookie effacé dans tous les cas */ }
+      notifyAdmin();
+    }
+    return sendJson(res, 200, { authenticated: false },
+      { 'Set-Cookie': clearCookieHeader(GUEST_COOKIE) });
+  }
+
+  if (pathname === '/api/guest/heartbeat') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    req.resume();
+    const guest = requireGuest(req, res);
+    if (!guest) return;
+    const now = Date.now();
+    const shouldPersist = now - guest.lastSeenAt >= 10000;
+    guest.lastSeenAt = now;
+    if (shouldPersist) {
+      try { saveState(); } catch { /* présence conservée en mémoire */ }
+    }
+    notifyAdmin();
+    return sendJson(res, 200, {
+      authenticated: true,
+      enabled: state.settings.guestEnabled,
+      guest: guestSummary(guest),
+      settings: publicGuestSettings(),
+    });
+  }
+
+  if (pathname === '/api/guest/models') {
+    if (req.method !== 'GET') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
+    }
+    const guest = requireGuest(req, res);
+    if (!guest) return;
+    if (!state.settings.guestEnabled) {
+      return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
+    }
+    guest.lastSeenAt = Date.now();
+    const accesses = {};
+    const data = [];
+    let lastError = null;
+    for (const access of ['standard', 'pro']) {
+      accesses[access] = [];
+      if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
+      try {
+        const ids = await fetchUpstreamModels(access);
+        accesses[access] = ids.filter((id) =>
+          state.settings.allowedModels.includes(id) && !containsBrand(id));
+        for (const id of accesses[access]) data.push({ id, access });
+      } catch (err) { lastError = err; }
+    }
+    if (!data.length && lastError) {
+      return sendJsonError(res, 502,
+        'Impossible de charger les modèles autorisés pour le moment. Réessaie dans un moment.',
+        'upstream_error');
+    }
+    notifyAdmin();
+    return sendJson(res, 200, {
+      data,
+      accesses,
+      allowedAccess: clone(state.settings.allowedAccess),
+      allowedModels: state.settings.allowedModels.slice(),
+    });
+  }
+
+  if (pathname === '/api/guest/chat') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    const guest = requireGuest(req, res);
+    if (!guest) { req.resume(); return; }
+    if (!state.settings.guestEnabled) {
+      req.resume();
+      return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
+    }
+    const body = await readJson(req, res, PROXY_MAX_BODY);
+    if (!body) return;
+    const access = body.access === 'pro' ? 'pro' : (body.access === 'standard' || body.access == null ? 'standard' : '');
+    if (!access || !state.settings.allowedAccess[access]) {
+      return sendJsonError(res, 403, 'Cet accès n’est pas autorisé pour les invités.', 'guest_access_forbidden');
+    }
+    if (!upstreamKey(access)) {
+      return sendJsonError(res, 503, 'Cet accès invité n’est pas configuré côté serveur.', 'guest_access_not_configured');
+    }
+    if (typeof body.model !== 'string' || !state.settings.allowedModels.includes(body.model)) {
+      return sendJsonError(res, 403, 'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
+    }
+    const messages = validateGuestMessages(body.messages);
+    if (!messages) {
+      return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
+    }
+    refreshState();
+    if (guest.usage.count >= state.settings.dailyPerGuest) {
+      return sendJsonError(res, 429,
+        'Limite quotidienne atteinte pour cet appareil invité. Réessaie demain.',
+        'guest_daily_limit');
+    }
+    if (state.usage.count >= state.settings.dailyGlobal) {
+      return sendJsonError(res, 429,
+        'Limite quotidienne globale des invités atteinte. Réessaie demain.',
+        'guest_global_limit');
+    }
+    if (activeGuestGenerations.has(guest.id)) {
+      return sendJsonError(res, 429,
+        'Une génération est déjà en cours pour cet invité. Attends sa fin.',
+        'guest_busy', { 'Retry-After': '15' });
+    }
+    if (activeGenerations >= state.settings.maxConcurrent) {
+      return sendJsonError(res, 429,
+        'Trop de générations invitées en cours. Réessaie dans un moment.',
+        'guest_concurrency_limit', { 'Retry-After': '15' });
+    }
+    const requestedTokens = Number(body.max_tokens);
+    const payload = {
+      model: body.model,
+      messages,
+      stream: body.stream !== false,
+      max_tokens: Number.isInteger(requestedTokens) && requestedTokens > 0
+        ? Math.min(requestedTokens, state.settings.maxOutputTokens)
+        : state.settings.maxOutputTokens,
+    };
+    if (typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
+      payload.temperature = Math.min(2, Math.max(0, body.temperature));
+    }
+    if (['low', 'medium', 'high'].includes(body.reasoning_effort)) {
+      payload.reasoning_effort = body.reasoning_effort;
+    }
+
+    // Réservation atomique (processus unique) : les limites restent strictes
+    // même avec des générations simultanées. Remboursée si l'amont refuse.
+    guest.usage.count += 1;
+    guest.totalMessages += 1;
+    state.usage.count += 1;
+    guest.lastSeenAt = Date.now();
+    activeGenerations += 1;
+    activeGuestGenerations.add(guest.id);
+    try { saveState(); } catch { /* compteurs conservés en mémoire */ }
+    notifyAdmin();
+
+    let finished = false;
+    let upstreamAccepted = false;
+    const finish = (refund) => {
+      if (finished) return;
+      finished = true;
+      activeGenerations = Math.max(0, activeGenerations - 1);
+      activeGuestGenerations.delete(guest.id);
+      if (refund && !upstreamAccepted) {
+        guest.usage.count = Math.max(0, guest.usage.count - 1);
+        guest.totalMessages = Math.max(0, guest.totalMessages - 1);
+        state.usage.count = Math.max(0, state.usage.count - 1);
+        try { saveState(); } catch { /* compteurs conservés en mémoire */ }
+      }
+      notifyAdmin();
+    };
+
+    const upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
+      const status = upstreamRes.statusCode || 502;
+      const upType = String(upstreamRes.headers['content-type'] || '').toLowerCase();
+      if (status < 200 || status >= 300) {
+        upstreamRes.resume();
+        upstreamRes.on('end', () => {
+          finish(true);
+          if (status === 429) {
+            return sendJsonError(res, 429,
+              'Limite du service atteinte pour le moment. Réessaie plus tard.', 'upstream_rate_limited');
+          }
+          if (status === 400 || status === 403 || status === 404) {
+            return sendJsonError(res, 403,
+              'Ce modèle n’est pas disponible avec l’accès invité configuré.', 'upstream_model_unavailable');
+          }
+          return sendJsonError(res, 502,
+            'Service de discussion indisponible pour le moment. Réessaie dans un moment.',
+            'upstream_error');
+        });
+        upstreamRes.on('error', () => {
+          finish(true);
+          sendJsonError(res, 502, 'Service de discussion indisponible pour le moment.', 'upstream_error');
+        });
+        return;
+      }
+      upstreamAccepted = true;
+      if (upType.includes('text/event-stream')) {
+        res.writeHead(200, Object.assign({}, securityHeaders(), {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Accel-Buffering': 'no',
+        }));
+        upstreamRes.pipe(res);
+        upstreamRes.on('end', () => finish(false));
+        upstreamRes.on('error', () => { finish(false); res.destroy(); });
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      upstreamRes.on('data', (chunk) => {
+        size += chunk.length;
+        if (size <= 4 * 1024 * 1024) chunks.push(chunk);
+      });
+      upstreamRes.on('end', () => {
+        finish(false);
+        const text = scrubSecretsAndBrands(Buffer.concat(chunks).toString('utf8'));
+        send(res, 200, text,
+          upType.includes('application/json')
+            ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+          { 'Cache-Control': 'no-store' });
+      });
+      upstreamRes.on('error', () => {
+        finish(false);
+        sendJsonError(res, 502, 'Service de discussion indisponible pour le moment.', 'upstream_error');
+      });
+    });
+    upstreamReq.on('error', (err) => {
+      const wasAccepted = upstreamAccepted;
+      finish(true);
+      if (res.headersSent) { res.destroy(); return; }
+      if (err && err.message === 'upstream-timeout' && !wasAccepted) {
+        return sendJsonError(res, 504, 'Délai dépassé côté service. Réessaie.', 'upstream_timeout');
+      }
+      return sendJsonError(res, 502,
+        'Service de discussion indisponible pour le moment. Réessaie dans un moment.',
+        'upstream_error');
+    });
+    req.on('aborted', () => upstreamReq.destroy());
+    res.on('close', () => {
+      if (!res.writableEnded) upstreamReq.destroy();
+      finish(false);
+    });
+    return;
+  }
+
+  req.resume();
+  return sendJsonError(res, 404, 'Introuvable.', 'not_found');
+}
+
+async function handleAdmin(req, res, pathname) {
+  refreshState();
+  if (pathname === '/api/admin/login') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    if (!ADMIN_CONFIGURED || state.dataError) {
+      req.resume();
+      return sendJsonError(res, 503, 'Le dashboard admin n’est pas encore configuré.', 'admin_not_configured');
+    }
+    if (loginRateLimited(req, 'admin')) {
+      req.resume();
+      return sendJsonError(res, 429, 'Trop de tentatives admin. Réessaie dans quelques minutes.',
+        'rate_limited', { 'Retry-After': '900' });
+    }
+    const body = await readJson(req, res, 16 * 1024);
+    if (!body) return;
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!password || password.length > 512 || !timingSafeTextEqual(password, ENV.adminPassword)) {
+      recordLoginFailure(req, 'admin');
+      return sendJsonError(res, 401, 'Mot de passe admin incorrect.', 'admin_bad_password');
+    }
+    clearLoginFailures(req, 'admin');
+    const expires = Date.now() + 12 * 60 * 60 * 1000;
+    const value = String(expires);
+    return sendJson(res, 200, { authenticated: true, config: configBooleans() },
+      { 'Set-Cookie': cookieHeader(ADMIN_COOKIE,
+        value + '.' + signValue('admin.' + value), 12 * 60 * 60) });
+  }
+
+  if (pathname === '/api/admin/logout') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    req.resume();
+    return sendJson(res, 200, { authenticated: false },
+      { 'Set-Cookie': clearCookieHeader(ADMIN_COOKIE) });
+  }
+
+  if (!requireAdmin(req, res)) { req.resume(); return; }
+
+  if (pathname === '/api/admin/me') {
+    if (req.method !== 'GET') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
+    }
+    return sendJson(res, 200, { authenticated: true, config: configBooleans() });
+  }
+  if (pathname === '/api/admin/stats') {
+    if (req.method !== 'GET') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
+    }
+    return sendJson(res, 200, statsPayload());
+  }
+  if (pathname === '/api/admin/events') {
+    if (req.method !== 'GET') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
+    }
+    res.writeHead(200, Object.assign({}, securityHeaders(), {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+      Connection: 'keep-alive',
+    }));
+    adminEventClients.add(res);
+    res.write('event: stats\ndata: ' + JSON.stringify(statsPayload()) + '\n\n');
+    req.on('close', () => adminEventClients.delete(res));
+    res.on('close', () => adminEventClients.delete(res));
+    return;
+  }
+
+  const mutationPaths = [
+    '/api/admin/settings',
+    '/api/admin/guest-code',
+    '/api/admin/guests/revoke-all',
+    '/api/admin/usage/reset',
+  ];
+  const revokeMatch = /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(pathname);
+  if (!mutationPaths.includes(pathname) && !revokeMatch) {
+    req.resume();
+    return sendJsonError(res, 404, 'Introuvable.', 'not_found');
+  }
+  const expectedMethod = pathname === '/api/admin/settings' ? 'PUT' : 'POST';
+  if (req.method !== expectedMethod) {
+    req.resume();
+    return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed',
+      { Allow: expectedMethod });
+  }
+  if (!sameOrigin(req)) {
+    req.resume();
+    return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+  }
+
+  if (pathname === '/api/admin/settings') {
+    const body = await readJson(req, res, 64 * 1024);
+    if (!body) return;
+    let next;
+    try {
+      next = sanitizeSettings(Object.assign(clone(state.settings), body));
+    } catch (err) {
+      return sendJsonError(res, 400, err.message || 'Réglages invalides.', 'invalid_settings');
+    }
+    const previous = state.settings;
+    state.settings = next;
+    try { saveState(); } catch {
+      state.settings = previous;
+      return sendJsonError(res, 500, 'Impossible d’enregistrer les réglages.', 'server_error');
+    }
+    notifyAdmin();
+    return sendJson(res, 200, statsPayload());
+  }
+
+  if (pathname === '/api/admin/guest-code') {
+    const body = await readJson(req, res, 16 * 1024);
+    if (!body) return;
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (code.length < 8 || code.length > 128) {
+      return sendJsonError(res, 400,
+        'Le nouveau code invité doit contenir entre 8 et 128 caractères.', 'invalid_guest_code');
+    }
+    const previous = state.guestCodeHash;
+    state.guestCodeHash = hashGuestCode(code);
+    try { saveState(); } catch {
+      state.guestCodeHash = previous;
+      return sendJsonError(res, 500, 'Impossible d’enregistrer le nouveau code.', 'server_error');
+    }
+    notifyAdmin();
+    return sendJson(res, 200, { ok: true, message: 'Code invité mis à jour.' });
+  }
+
+  req.resume();
+  if (revokeMatch) {
+    const id = revokeMatch[1];
+    const before = state.guests.length;
+    state.guests = state.guests.filter((g) => g.id !== id);
+    if (state.guests.length === before) {
+      return sendJsonError(res, 404, 'Invité introuvable.', 'guest_not_found');
+    }
+    try { saveState(); } catch {
+      return sendJsonError(res, 500, 'Impossible d’enregistrer la révocation.', 'server_error');
+    }
+    notifyAdmin();
+    return sendJson(res, 200, statsPayload());
+  }
+  if (pathname === '/api/admin/guests/revoke-all') {
+    state.guests = [];
+    try { saveState(); } catch {
+      return sendJsonError(res, 500, 'Impossible d’enregistrer la révocation.', 'server_error');
+    }
+    notifyAdmin();
+    return sendJson(res, 200, statsPayload());
+  }
+  if (pathname === '/api/admin/usage/reset') {
+    ensureUsageDate();
+    state.usage.count = 0;
+    for (const guest of state.guests) guest.usage.count = 0;
+    try { saveState(); } catch {
+      return sendJsonError(res, 500, 'Impossible d’enregistrer la réinitialisation.', 'server_error');
+    }
+    notifyAdmin();
+    return sendJson(res, 200, statsPayload());
+  }
+  return sendJsonError(res, 404, 'Introuvable.', 'not_found');
+}
+
+
+
 /* ---------------- Serveur ---------------- */
 const server = http.createServer((req, res) => {
   try {
@@ -290,17 +1348,39 @@ const server = http.createServer((req, res) => {
       req.resume();
       return sendJsonError(res, 404, 'Introuvable.', 'not_found');
     }
+    if (pathname.startsWith('/api/guest/')) {
+      return handleGuest(req, res, pathname).catch(() => {
+        if (!res.headersSent) {
+          sendJsonError(res, 500, 'Erreur serveur.', 'server_error');
+        } else if (!res.writableEnded) res.destroy();
+      });
+    }
+    if (pathname.startsWith('/api/admin/')) {
+      return handleAdmin(req, res, pathname).catch(() => {
+        if (!res.headersSent) {
+          sendJsonError(res, 500, 'Erreur serveur.', 'server_error');
+        } else if (!res.writableEnded) res.destroy();
+      });
+    }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return send(res, 405, 'Méthode non autorisée', 'text/plain; charset=utf-8', { Allow: 'GET, HEAD' });
     }
 
     if (pathname === '/api/health') {
-      return send(res, 200, JSON.stringify({ ok: true, app: 'cartel-ai' }),
-        'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
+      return send(res, 200, JSON.stringify({
+        ok: true,
+        app: 'cartel-ai',
+        version: '1.5.0',
+        guestConfigured: guestReady(),
+        adminConfigured: ADMIN_CONFIGURED && !state.dataError,
+      }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
     }
 
-    if (pathname === '/') pathname = '/index.html';
+    if (pathname === '/' || pathname === '/invite' || pathname === '/invite/') {
+      pathname = '/index.html';
+    }
+    if (pathname === '/admin' || pathname === '/admin/') pathname = '/admin.html';
 
     // Résolution sûre dans public/ (anti path traversal)
     const filePath = path.normalize(path.join(PUBLIC_DIR, pathname));
@@ -339,6 +1419,12 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log('Cartel AI en écoute sur 0.0.0.0:' + PORT);
-});
+if (require.main === module) {
+  server.listen(PORT, '0.0.0.0', () => {
+    const address = server.address();
+    console.log('Cartel AI en écoute sur 0.0.0.0:' +
+      (address && typeof address === 'object' ? address.port : PORT));
+  });
+}
+
+module.exports = { server };
