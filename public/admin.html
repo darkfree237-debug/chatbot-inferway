@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v10-origine-proxy">
+<meta name="cartel-ai-version" content="v11-invites-quota">
 <title>Cartel AI — Administration</title>
 <style>
 :root{--bg:#07090f;--panel:#11141d;--panel2:#161a26;--panel3:#1d2231;--line:#202635;
@@ -45,7 +45,15 @@ background:var(--ok);margin-right:7px;box-shadow:0 0 0 5px rgba(61,214,140,.12)}
 .guest-list{display:flex;flex-direction:column;gap:10px;margin-top:16px}
 .guest{display:flex;gap:14px;align-items:center;justify-content:space-between;background:var(--panel2);
 border:1px solid var(--line-soft);border-radius:15px;padding:14px 16px}
-.guest-main{min-width:0}.guest-id{font-weight:700}.guest-meta{color:var(--muted);font-size:13px;margin-top:3px}
+.guest-main{min-width:0;flex:1}.guest-id{font-weight:700}.guest-meta{color:var(--muted);font-size:13px;margin-top:3px;line-height:1.55}
+.guest-actions{display:flex;flex-direction:column;gap:8px;align-items:stretch;min-width:150px}
+.quota-row{display:flex;gap:7px}.quota-row input{width:110px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 9px}
+.quota-bar{height:8px;background:var(--panel3);border-radius:99px;overflow:hidden;margin-top:8px}.quota-bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
+.code-once{background:rgba(61,214,140,.09);border:1px solid rgba(61,214,140,.4);border-radius:15px;padding:16px;margin-top:16px}
+.code-once code{display:block;overflow-wrap:anywhere;background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:12px;margin:10px 0;font-size:15px}
+.pill.pending{background:rgba(232,182,76,.12);color:var(--gold);border:1px solid rgba(232,182,76,.4)}
+.pill.used{background:rgba(61,214,140,.13);color:var(--ok);border:1px solid rgba(61,214,140,.35)}
+.pill.revoked{background:rgba(229,72,77,.12);color:var(--accent);border:1px solid rgba(229,72,77,.4)}
 .pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:700}
 .pill.online{background:rgba(61,214,140,.13);color:var(--ok);border:1px solid rgba(61,214,140,.35)}
 .pill.offline{background:var(--panel3);color:var(--muted);border:1px solid var(--line)}
@@ -62,7 +70,7 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
 @media(max-width:560px){.wrap{padding:18px 13px 36px}.top{align-items:flex-start}.brand h1{font-size:23px}
 .stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:16px}.stat .value{font-size:30px}
 .card{padding:18px}.form-grid,.config{grid-template-columns:1fr}.guest{align-items:flex-start;flex-direction:column}
-.guest .btn-danger{width:100%}}
+.guest .btn-danger,.guest-actions{width:100%}.quota-row input{flex:1}}
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M78 22 L38 22 L22 50 L38 78 L78 78 L64 62 L44 62 L36 50 L44 38 L64 38 Z' fill='%23e5484d'/%3E%3C/svg%3E">
 </head>
@@ -94,8 +102,8 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
         <div class="value" id="stat-online">0</div><div class="sub">activité il y a moins de 45 secondes</div></article>
       <article class="stat"><div class="label">Générations en cours</div>
         <div class="value" id="stat-generations">0</div><div class="sub" id="stat-concurrency">maximum 3</div></article>
-      <article class="stat"><div class="label">Appareils invités</div>
-        <div class="value" id="stat-guests">0 / 10</div><div class="sub">enregistrés / maximum</div></article>
+      <article class="stat"><div class="label">Invités enregistrés</div>
+        <div class="value" id="stat-guests">0 / 10</div><div class="sub">invitations et appareils / maximum</div></article>
       <article class="stat"><div class="label">Messages aujourd’hui</div>
         <div class="value" id="stat-messages">0</div><div class="sub" id="stat-global-limit">limite globale 200</div></article>
     </section>
@@ -105,8 +113,27 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
     <div class="grid">
       <section class="card" aria-labelledby="guests-title">
         <div class="section-title">
-          <div><h2 id="guests-title">Invités</h2>
-            <p>Chaque ligne correspond à un appareil enregistré, sans compte ni inscription.</p></div>
+          <div><h2 id="guests-title">Invités nommés</h2>
+            <p>Crée une invitation personnelle : nom, quota en tokens et code aléatoire utilisable une seule fois.</p></div>
+        </div>
+        <form id="create-guest-form">
+          <div class="form-grid">
+            <label class="field"><span>Nom de l’invité</span>
+              <input id="new-guest-name" type="text" maxlength="60" autocomplete="off" placeholder="Ex. Amina" required></label>
+            <label class="field"><span>Quota en tokens</span>
+              <input id="new-guest-quota" type="number" min="1" max="100000000" step="1" value="100000" required></label>
+          </div>
+          <p id="create-guest-error" class="error" role="alert"></p>
+          <button class="btn-primary" type="submit" style="width:100%">Créer l’invité et générer son code</button>
+        </form>
+        <div id="invitation-code-panel" class="code-once" hidden>
+          <strong>Code d’invitation de <span id="invitation-code-name"></span></strong>
+          <p class="muted small">Copie-le maintenant : il ne sera plus affiché. Il connecte un seul appareil, une seule fois.</p>
+          <code id="invitation-code-value"></code>
+          <div class="actions" style="margin-top:0">
+            <button id="btn-copy-invitation" class="btn-primary btn-small" type="button">Copier le code</button>
+            <button id="btn-hide-invitation" class="btn-ghost btn-small" type="button">Masquer</button>
+          </div>
         </div>
         <div id="guest-list" class="guest-list"></div>
         <hr>
@@ -132,6 +159,8 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
         <form id="settings-form">
           <label class="check"><input id="set-enabled" type="checkbox">
             <span>Accès invité activé<small>Décoche pour couper immédiatement les nouvelles générations invitées.</small></span></label>
+          <label class="check"><input id="set-shared-code-enabled" type="checkbox">
+            <span>Code commun activé<small>Accès générique hérité. Le désactiver bloque les nouvelles connexions avec le code commun, sans déconnecter les sessions déjà ouvertes.</small></span></label>
           <div class="form-grid">
             <label class="field"><span>Nombre maximum de personnes / appareils</span>
               <input id="set-max-guests" type="number" min="1" max="1000" step="1" required></label>
@@ -157,19 +186,19 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
         </form>
 
         <hr>
-        <h2 style="font-size:20px;margin:0 0 4px">Code d’accès invité</h2>
-        <p class="muted small">Changer le code bloque les nouvelles connexions avec l’ancien code. Pour couper aussi les appareils déjà connectés, révoque ensuite tous les invités.</p>
+        <h2 style="font-size:20px;margin:0 0 4px">Code commun hérité</h2>
+        <p class="muted small">Changer le code bloque les nouvelles connexions génériques avec l’ancien code. Les invitations personnelles ne sont pas concernées. Pour couper aussi les appareils déjà connectés, révoque ensuite les invités.</p>
         <form id="code-form">
-          <label class="field"><span>Nouveau code invité</span>
+          <label class="field"><span>Nouveau code commun</span>
             <input id="new-guest-code" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
           </label>
           <p id="code-error" class="error" role="alert"></p>
-          <button class="btn-ghost" type="submit" style="width:100%">Changer le code invité</button>
+          <button class="btn-ghost" type="submit" style="width:100%">Changer le code commun</button>
         </form>
       </section>
     </div>
   </div>
 </main>
-<script src="/admin.js?v=9"></script>
+<script src="/admin.js?v=11"></script>
 </body>
 </html>

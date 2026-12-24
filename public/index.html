@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v10-origine-proxy">
+<meta name="cartel-ai-version" content="v11-invites-quota">
 <title>Cartel AI — chat multi-modèles</title>
 <meta name="description" content="Cartel AI : chat multi-modèles, deux accès configurables, modèles chargés avec tes propres clés API.">
 <style>
@@ -20,7 +20,7 @@ svg{width:20px;height:20px;flex:0 0 auto}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .code-line{display:flex}.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px}
 </style>
-<!-- Cartel AI v9 — mode propriétaire, mode invité sans inscription et dashboard admin, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
+<!-- Cartel AI v11 — invités nommés, quota tokens, copie de code fidèle, barre latérale repliable, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
      impossible à désynchroniser par le cache ou un déploiement partiel. -->
 <style>
 /* Cartel AI — reproduction fidèle de la référence approuvée (image-900cbaab)
@@ -55,8 +55,14 @@ svg{flex:0 0 auto}
 
 /* ---------- Colonne gauche : ~27 % comme la référence ---------- */
 #sidebar{width:clamp(340px,27vw,404px);flex:0 0 clamp(340px,27vw,404px);
-  display:flex;flex-direction:column;gap:12px;
-  padding:20px 18px 14px;background:var(--bg-side);border-right:1px solid var(--line-soft)}
+  display:flex;flex-direction:column;gap:12px;overflow:hidden;
+  padding:20px 18px 14px;background:var(--bg-side);border-right:1px solid var(--line-soft);
+  transition:width .3s ease,flex-basis .3s ease,padding .3s ease,opacity .22s ease,transform .3s ease,visibility 0s}
+body.sidebar-collapsed #sidebar{width:0;flex-basis:0;padding-left:0;padding-right:0;
+  border-right-color:transparent;opacity:0;visibility:hidden;pointer-events:none;
+  transition:width .3s ease,flex-basis .3s ease,padding .3s ease,opacity .18s ease,transform .3s ease,visibility 0s linear .3s}
+#btn-open-sidebar{display:grid;place-items:center;background:var(--panel);border:1px solid var(--line-soft)}
+#btn-close-sidebar{display:grid;place-items:center}
 .side-head{display:flex;align-items:center;justify-content:space-between;padding:2px 4px 4px}
 .brand{display:flex;gap:12px;align-items:center}
 .logo{width:40px;height:40px;display:grid;place-items:center}
@@ -126,7 +132,6 @@ svg{flex:0 0 auto}
 .profile-txt small{color:var(--muted);font-size:12.5px}
 .profile .chev{color:var(--faint);display:grid;place-items:center}
 .profile .chev svg{width:16px;height:16px}
-button.only-mobile{display:none}
 #scrim{position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:38}
 .icon-btn{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;
   color:var(--muted);font-size:17px;transition:background .15s,color .15s}
@@ -236,12 +241,14 @@ details.reasoning div{white-space:pre-wrap;font-size:14px;margin-top:12px;line-h
   border-radius:8px;display:inline-flex;gap:6px;align-items:center}
 .code-head .copy-code svg{width:15px;height:15px}
 .code-head .copy-code:hover{color:var(--text);background:var(--panel2)}
-.code-block pre{margin:0;padding:17px 18px 17px 8px;overflow-x:auto}
+.code-body{display:flex;overflow-x:auto;align-items:stretch}
+.code-gutter{margin:0;padding:17px 18px 17px 8px;flex:0 0 60px;text-align:right;
+  color:#4d5468;user-select:none;-webkit-user-select:none;font-size:14.5px;line-height:1.66;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre}
+.code-block pre.code-pre{margin:0;padding:17px 18px 17px 0;flex:1 0 auto;overflow:visible}
 .code-block pre code{background:none;padding:0;font-size:14.5px;line-height:1.66;
-  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:#d9dce8;display:block}
-.code-line{display:flex;min-width:max-content}
-.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px;color:#4d5468;user-select:none}
-.code-line .lc{white-space:pre}
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:#d9dce8;display:block;
+  white-space:pre;user-select:text;-webkit-user-select:text}
 .md table{border-collapse:collapse;margin:.75em 0;display:block;overflow-x:auto}
 .md th,.md td{border:1px solid var(--line-soft);padding:8px 13px;text-align:left;overflow-wrap:anywhere}
 .md th{background:var(--panel2)}
@@ -407,11 +414,12 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
   .notice{padding:0 100px}
 }
 @media (max-width:900px){
-  #sidebar{position:fixed;inset:0 auto 0 0;z-index:44;width:min(340px,88vw);flex-basis:auto;
+  #sidebar,body.sidebar-collapsed #sidebar{position:fixed;inset:0 auto 0 0;z-index:44;
+    width:min(340px,88vw);flex-basis:auto;padding:20px 18px 14px;opacity:1;pointer-events:auto;
+    border-right:1px solid var(--line-soft);
     transform:translateX(-105%);visibility:hidden;box-shadow:var(--shadow);
     transition:transform .3s ease,visibility 0s linear .3s}
-  #sidebar.open{transform:none;visibility:visible;transition:transform .3s ease}
-  button.only-mobile{display:grid;place-items:center}
+  #sidebar.open,body.sidebar-collapsed #sidebar.open{transform:none;visibility:visible;transition:transform .3s ease}
   #chat-scroll{padding:64px 16px 20px}
   #composer-wrap{padding:8px 12px calc(10px + env(safe-area-inset-bottom))}
   #composer{padding:15px 15px 12px;border-radius:21px}
@@ -443,8 +451,7 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
   #side-panel{width:min(380px,100vw)}
   .side-panel-sub{margin-left:2px;margin-right:2px}
   .msg.user .body{max-width:88%}
-  .code-block pre{padding-left:2px}
-  .code-line .ln{flex-basis:34px;padding-right:12px}
+  .code-gutter{flex-basis:46px;padding-right:12px}
 }
 @media (max-width:480px){
   #composer .access-badge,#btn-mic{display:none}
@@ -462,6 +469,12 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
 .guest-card .guest-txt{flex:1;min-width:0}.guest-card strong{display:block;font-size:15.5px}
 .guest-card small{color:var(--muted);font-size:12.5px}
 .guest-logout{border:1px solid var(--line);background:var(--panel2);border-radius:10px;padding:8px 11px;font-size:13px}
+.guest-quota{background:var(--panel);border:1px solid var(--line-soft);border-radius:15px;padding:14px 15px}
+.guest-quota-head{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}
+.guest-quota-head strong{font-size:14.5px}.guest-quota-head span{color:var(--muted);white-space:nowrap}
+.guest-quota-bar{height:8px;background:var(--panel3);border-radius:99px;overflow:hidden;margin:10px 0 8px}
+.guest-quota-bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .35s ease}
+.guest-quota small{color:var(--muted);font-size:12.5px;line-height:1.5}
 #guest-login{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;
   background:rgba(7,9,15,.92);backdrop-filter:blur(8px)}
 .guest-login-card{width:min(460px,100%);background:var(--panel);border:1px solid var(--line);
@@ -477,6 +490,7 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
 
 @media (min-width:1600px){
   #sidebar{width:444px;flex-basis:444px}
+  body.sidebar-collapsed #sidebar{width:0;flex-basis:0}
   #welcome,#messages,#composer,.composer-hints,#attach-preview,#error-banner{max-width:1040px}
 }
 </style>
@@ -491,7 +505,7 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
         <span class="logo" aria-hidden="true"><svg width="38" height="38" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></span>
         <div><strong>Cartel AI</strong><small>Chat multi-modèles</small></div>
       </div>
-      <button id="btn-close-sidebar" class="icon-btn only-mobile" aria-label="Fermer le menu">✕</button>
+      <button id="btn-close-sidebar" class="icon-btn" aria-label="Replier la barre latérale" aria-controls="sidebar" aria-expanded="true" title="Replier la barre latérale (Ctrl+B)"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15M16 9l-3 3 3 3"/></svg></button>
     </div>
     <button id="btn-new" class="btn-new"><span class="plus" aria-hidden="true">+</span> Nouvelle conversation
       <span class="kbd" aria-hidden="true"><kbd>Ctrl</kbd><kbd>N</kbd></span></button>
@@ -509,9 +523,14 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
         <span class="profile-txt"><strong>Dark</strong><small>Standard · Pro</small></span>
         <span class="chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg></span>
       </div>
+      <section id="guest-quota" class="guest-quota" hidden aria-label="Quota de tokens">
+        <div class="guest-quota-head"><strong>Quota tokens</strong><span id="guest-quota-percent">0 %</span></div>
+        <div class="guest-quota-bar" aria-hidden="true"><i id="guest-quota-fill"></i></div>
+        <small id="guest-quota-text">Chargement du quota…</small>
+      </section>
       <div id="guest-card" class="guest-card" hidden>
-        <span class="avatar-user" aria-hidden="true">I</span>
-        <span class="guest-txt"><strong>Accès invité</strong><small>Session privée sur cet appareil</small></span>
+        <span class="avatar-user" id="guest-avatar" aria-hidden="true">I</span>
+        <span class="guest-txt"><strong id="guest-name">Accès invité</strong><small id="guest-subtitle">Session privée sur cet appareil</small></span>
         <button id="btn-guest-logout" class="guest-logout" type="button">Sortir</button>
       </div>
     </div>
@@ -521,7 +540,7 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
   <!-- Centre : conversation principale -->
   <main id="main">
     <header id="topbar">
-      <button id="btn-open-sidebar" class="icon-btn only-mobile" aria-label="Ouvrir le menu">☰</button>
+      <button id="btn-open-sidebar" class="icon-btn" aria-label="Afficher ou masquer la barre latérale" aria-controls="sidebar" aria-expanded="true" title="Barre latérale (Ctrl+B)"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
       <span id="conv-title-top" class="conv-title-top"></span>
       <div class="top-actions">
         <button id="btn-conv-settings" class="icon-btn round" title="Prompt système et paramètres de cette conversation" aria-label="Paramètres de la conversation">···</button>
@@ -717,6 +736,6 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
   </form>
 </div>
 
-<script src="/app.js?v=9"></script>
+<script src="/app.js?v=11"></script>
 </body>
 </html>

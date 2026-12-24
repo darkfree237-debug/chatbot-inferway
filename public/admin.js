@@ -8,6 +8,7 @@ const esc = (value) => String(value == null ? '' : value)
 let eventSource = null;
 let pollTimer = null;
 let settingsDirty = false;
+const quotaDrafts = new Map();
 
 async function api(path, options) {
   const response = await fetch(path, Object.assign({
@@ -31,6 +32,31 @@ function formatDate(timestamp) {
     hour: '2-digit', minute: '2-digit',
   });
 }
+function fmtInt(value) {
+  return new Intl.NumberFormat('fr-FR').format(Math.max(0, Number(value) || 0));
+}
+async function copyTextExact(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  area.remove();
+  if (!ok) throw new Error('Copie impossible dans ce navigateur.');
+}
+function showInvitationCode(guest, code) {
+  $('#invitation-code-name').textContent = guest && guest.name ? guest.name : 'l’invité';
+  $('#invitation-code-value').textContent = code;
+  $('#invitation-code-panel').hidden = false;
+  $('#invitation-code-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
 function setMessage(text, isError) {
   const el = $('#dashboard-message');
   el.textContent = text || '';
@@ -52,26 +78,77 @@ function renderStats(stats) {
   $('#config-data').textContent = config.dataReady ? 'Oui ✓' : 'Problème détecté';
 
   const list = $('#guest-list');
+  list.querySelectorAll('[data-quota-input]').forEach((input) => {
+    if (document.activeElement === input) quotaDrafts.set(input.dataset.quotaInput, input.value);
+  });
   if (!stats.guests.length) {
-    list.innerHTML = '<p class="muted">Aucun appareil invité enregistré pour le moment.</p>';
+    list.innerHTML = '<p class="muted">Aucun invité pour le moment. Crée une invitation nommée ci-dessus.</p>';
   } else {
-    list.innerHTML = stats.guests.map((guest) => `
+    const statusLabel = { pending: 'Code en attente', used: 'Code utilisé', revoked: 'Révoqué' };
+    list.innerHTML = stats.guests.map((guest) => {
+      const named = guest.kind === 'named';
+      const title = named ? esc(guest.name || 'Invité') : 'Accès commun ' + esc(guest.shortId);
+      const quota = named
+        ? `<br>Quota tokens : <strong>${fmtInt(guest.tokensUsed)} / ${fmtInt(guest.tokenQuota)}</strong> utilisés · <strong>${fmtInt(guest.tokensRemaining)} restants</strong>
+           <span class="quota-bar" aria-hidden="true"><i style="width:${Math.min(100, guest.tokenQuotaPercent || 0)}%"></i></span>`
+        : '<br>Quota tokens : aucun quota personnel (code commun)';
+      const actions = named ? `
+          <div class="quota-row">
+            <input type="number" min="1" max="100000000" step="1" value="${esc(quotaDrafts.get(guest.id) || guest.tokenQuota)}"
+              data-quota-input="${esc(guest.id)}" aria-label="Quota en tokens de ${title}">
+            <button class="btn-ghost btn-small" type="button" data-quota-save="${esc(guest.id)}">Quota</button>
+          </div>
+          ${guest.codeStatus !== 'used'
+            ? `<button class="btn-ghost btn-small" type="button" data-regenerate="${esc(guest.id)}">Régénérer le code</button>` : ''}
+          ${guest.codeStatus !== 'revoked'
+            ? `<button class="btn-danger btn-small" type="button" data-revoke="${esc(guest.id)}">Révoquer</button>` : ''}`
+        : `<button class="btn-danger btn-small" type="button" data-revoke="${esc(guest.id)}">Révoquer</button>`;
+      return `
       <article class="guest">
         <div class="guest-main">
-          <div class="guest-id">Invité ${esc(guest.shortId)}
+          <div class="guest-id">${title}
             <span class="pill ${guest.online ? 'online' : 'offline'}">${guest.online ? 'En ligne' : 'Hors ligne'}</span>
+            ${named ? `<span class="pill ${esc(guest.codeStatus)}">${esc(statusLabel[guest.codeStatus] || guest.codeStatus)}</span>` : ''}
           </div>
           <div class="guest-meta">
-            Première activité : ${esc(formatDate(guest.createdAt))}<br>
+            ${named ? 'Invitation créée' : 'Première activité'} : ${esc(formatDate(guest.createdAt))}<br>
             Dernière activité : ${esc(formatDate(guest.lastSeenAt))}<br>
-            Messages : ${guest.messagesToday} aujourd’hui · ${guest.totalMessages} au total
+            Messages : ${guest.messagesToday} aujourd’hui · ${guest.totalMessages} au total${quota}
           </div>
         </div>
-        <button class="btn-danger btn-small" type="button" data-revoke="${esc(guest.id)}">Révoquer</button>
-      </article>`).join('');
+        <div class="guest-actions">${actions}</div>
+      </article>`;
+    }).join('');
+    list.querySelectorAll('[data-quota-input]').forEach((input) => {
+      input.addEventListener('input', () => quotaDrafts.set(input.dataset.quotaInput, input.value));
+    });
+    list.querySelectorAll('[data-quota-save]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const input = list.querySelector('[data-quota-input="' + CSS.escape(button.dataset.quotaSave) + '"]');
+        try {
+          const next = await api('/api/admin/guests/' + encodeURIComponent(button.dataset.quotaSave) + '/quota',
+            { method: 'POST', body: JSON.stringify({ tokenQuota: Number(input.value) }) });
+          quotaDrafts.delete(button.dataset.quotaSave);
+          renderStats(next);
+          setMessage('Quota en tokens mis à jour.');
+        } catch (error) { setMessage(error.message, true); }
+      });
+    });
+    list.querySelectorAll('[data-regenerate]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        if (!confirm('Régénérer un nouveau code ? L’ancien code ne fonctionnera plus.')) return;
+        try {
+          const data = await api('/api/admin/guests/' + encodeURIComponent(button.dataset.regenerate) + '/regenerate-code',
+            { method: 'POST', body: '{}' });
+          renderStats(data.stats);
+          showInvitationCode(data.guest, data.invitationCode);
+          setMessage('Nouveau code généré. Copie-le maintenant, il ne sera plus affiché.');
+        } catch (error) { setMessage(error.message, true); }
+      });
+    });
     list.querySelectorAll('[data-revoke]').forEach((button) => {
       button.addEventListener('click', async () => {
-        if (!confirm('Révoquer cet invité ? Son appareil devra entrer à nouveau le code.')) return;
+        if (!confirm('Révoquer cet invité ? Sa session sera coupée immédiatement.')) return;
         try {
           const next = await api('/api/admin/guests/' + encodeURIComponent(button.dataset.revoke) + '/revoke',
             { method: 'POST', body: '{}' });
@@ -85,6 +162,7 @@ function renderStats(stats) {
   if (!settingsDirty) {
     const s = stats.settings;
     $('#set-enabled').checked = s.guestEnabled;
+    $('#set-shared-code-enabled').checked = s.sharedCodeEnabled !== false;
     $('#set-max-guests').value = s.maxGuests;
     $('#set-session-days').value = s.sessionDays;
     $('#set-daily-guest').value = s.dailyPerGuest;
@@ -161,12 +239,42 @@ $('#btn-logout').addEventListener('click', async () => {
   try { await api('/api/admin/logout', { method: 'POST', body: '{}' }); } catch { /* cookie effacé côté navigateur au prochain login */ }
   showLogin('');
 });
+$('#create-guest-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('#create-guest-error').textContent = '';
+  try {
+    const data = await api('/api/admin/guests', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('#new-guest-name').value,
+        tokenQuota: Number($('#new-guest-quota').value),
+      }),
+    });
+    $('#new-guest-name').value = '';
+    renderStats(data.stats);
+    showInvitationCode(data.guest, data.invitationCode);
+    setMessage('Invité créé. Copie son code maintenant : il ne sera plus affiché.');
+  } catch (error) {
+    $('#create-guest-error').textContent = error.message;
+  }
+});
+$('#btn-copy-invitation').addEventListener('click', async () => {
+  try {
+    await copyTextExact($('#invitation-code-value').textContent);
+    setMessage('Code d’invitation copié.');
+  } catch (error) { setMessage(error.message, true); }
+});
+$('#btn-hide-invitation').addEventListener('click', () => {
+  $('#invitation-code-panel').hidden = true;
+  $('#invitation-code-value').textContent = '';
+});
 $('#settings-form').addEventListener('input', () => { settingsDirty = true; });
 $('#settings-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('#settings-error').textContent = '';
   const settings = {
     guestEnabled: $('#set-enabled').checked,
+    sharedCodeEnabled: $('#set-shared-code-enabled').checked,
     maxGuests: Number($('#set-max-guests').value),
     sessionDays: Number($('#set-session-days').value),
     dailyPerGuest: Number($('#set-daily-guest').value),
@@ -200,13 +308,13 @@ $('#code-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({ code: $('#new-guest-code').value }),
     });
     $('#new-guest-code').value = '';
-    setMessage('Code invité changé. Révoque tous les invités si tu veux aussi couper les appareils déjà connectés.');
+    setMessage('Code commun changé. Les invitations personnelles ne sont pas concernées.');
   } catch (error) {
     $('#code-error').textContent = error.message;
   }
 });
 $('#btn-revoke-all').addEventListener('click', async () => {
-  if (!confirm('Révoquer tous les invités ? Tous les appareils devront entrer à nouveau le code.')) return;
+  if (!confirm('Révoquer tous les invités ? Toutes les sessions et invitations personnelles seront coupées.')) return;
   try {
     renderStats(await api('/api/admin/guests/revoke-all', { method: 'POST', body: '{}' }));
     setMessage('Tous les invités ont été révoqués.');

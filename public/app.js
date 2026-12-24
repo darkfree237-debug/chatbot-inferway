@@ -204,6 +204,24 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const fmtInt = (n) => new Intl.NumberFormat('fr-FR').format(Math.round(n || 0));
 const fmtCost = (n) => (n || 0).toFixed(4).replace('.', ',') + ' $';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function copyTextExact(text) {
+  const exact = String(text == null ? '' : text);
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(exact);
+    return;
+  }
+  const area = document.createElement('textarea');
+  area.value = exact;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, exact.length);
+  const ok = document.execCommand('copy');
+  area.remove();
+  if (!ok) throw new Error('Copie impossible dans ce navigateur.');
+}
 
 let activeProvider = normalizeProviderId(localStorage.getItem(LS_PROVIDER));
 let modelsByProvider = { standard: FALLBACK_MODELS.slice(), pro: [] };
@@ -230,6 +248,7 @@ let guestSettings = null;
 let guestHeartbeatTimer = null;
 let guestModelsLive = false;
 let guestEnabledKnown = true;
+let guestProfile = null;
 
 const ROBOT_SVG = '<svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
 const CHAT_ICO = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></svg>';
@@ -369,13 +388,17 @@ function renderMarkdown(text) {
         html:'html', css:'css', json:'json', bash:'sh', sh:'sh', php:'php', java:'java',
         c:'c', cpp:'cpp', go:'go', rs:'rs', sql:'sql', yaml:'yml', yml:'yml' }[lang.toLowerCase()];
       const fname = ext ? 'code.' + ext : (lang || 'code');
-      const codeLines = buf.map((l, n) => '<span class="code-line"><span class="ln">' + (n + 1) +
-        '</span><span class="lc">' + highlight(l || ' ') + '</span></span>').join('');
+      const source = buf.join('\n');
+      const gutter = buf.map((_, n) => String(n + 1)).join('\n');
+      const highlighted = buf.map((l) => highlight(l)).join('\n');
       html += '<div class="code-block"><div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>' +
         '<span class="file-ico" aria-hidden="true">' + ICO_FILE + '</span>' +
         '<span class="fname">' + esc(fname) + '</span>' +
-        '<button class="copy-code" type="button">' + ICO_COPY_SM + 'Copier</button></div>' +
-        '<pre><code data-lang="' + esc(lang) + '">' + codeLines + '</code></pre></div>';
+        '<button class="copy-code" type="button" data-copy-source="' +
+        encodeURIComponent(source) + '">' + ICO_COPY_SM + 'Copier</button></div>' +
+        '<div class="code-body"><pre class="code-gutter" aria-hidden="true">' + gutter + '</pre>' +
+        '<pre class="code-pre"><code data-lang="' + esc(lang) + '">' + highlighted +
+        '</code></pre></div></div>';
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
@@ -488,8 +511,8 @@ function renderWelcome() {
       dans une session séparée. Choisis un modèle autorisé dans la barre de saisie,
       puis pose ta première question.</p>
       <div class="cards">
-        <div class="card"><b>1 · Aucune inscription</b><span>Ton code d’accès suffit. Il reste mémorisé sur cet appareil pendant la durée autorisée.</span></div>
-        <div class="card"><b>2 · Modèles autorisés</b><span>Seuls les modèles ouverts par l’administrateur apparaissent dans le sélecteur.</span></div>
+        <div class="card"><b>1 · Aucune inscription</b><span>Ton code personnel connecte cet appareil une seule fois. Ta session reste ensuite mémorisée pendant la durée autorisée.</span></div>
+        <div class="card"><b>2 · Quota visible</b><span>Ton quota en tokens, ton utilisation et ton restant sont affichés dans la barre latérale et mis à jour après chaque réponse.</span></div>
         <div class="card"><b>3 · Discute</b><span>Streaming, code copiable, images si le modèle les accepte et chat latéral pour explorer le contexte.</span></div>
       </div>
     </div>` : '';
@@ -589,7 +612,7 @@ function bindMessageActions() {
         if (btn.dataset.mact === 'share' && navigator.share) {
           navigator.share({ title: 'Cartel AI', text: m.content || '' }).catch(() => {});
         } else {
-          navigator.clipboard.writeText(m.content || '').then(done).catch(() => {});
+          copyTextExact(m.content || '').then(done).catch(() => showError('Copie impossible dans ce navigateur.'));
         }
       } else if (btn.dataset.mact === 'like' || btn.dataset.mact === 'dislike') {
         m.feedback = m.feedback === btn.dataset.mact ? null : btn.dataset.mact;
@@ -603,14 +626,6 @@ function bindMessageActions() {
         conv.messages.push({ role: 'user', content: t.trim(), image: m.image || null });
         saveConversations(); renderMessages(); generate();
       }
-    });
-  });
-  document.querySelectorAll('.copy-code').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const code = btn.closest('.code-block').querySelector('code');
-      navigator.clipboard.writeText(code ? code.textContent : '').then(() => {
-        const old = btn.innerHTML; btn.textContent = 'Copié ✓'; setTimeout(() => { btn.innerHTML = old; }, 1400);
-      });
     });
   });
 }
@@ -688,6 +703,43 @@ function applyGuestUi() {
   if (card) card.hidden = false;
   const settings = $('#settings-modal');
   if (settings) settings.hidden = true;
+}
+function renderGuestQuota(profile) {
+  if (!GUEST_MODE) return;
+  if (profile) guestProfile = profile;
+  const guest = guestProfile;
+  const card = $('#guest-card');
+  const quota = $('#guest-quota');
+  if (card) card.hidden = false;
+  if (!guest) {
+    if (quota) quota.hidden = true;
+    return;
+  }
+  const name = guest.kind === 'named' && guest.name ? guest.name : 'Accès invité';
+  const nameEl = $('#guest-name');
+  const avatar = $('#guest-avatar');
+  const subtitle = $('#guest-subtitle');
+  if (nameEl) nameEl.textContent = name;
+  if (avatar) avatar.textContent = name.trim().charAt(0).toUpperCase() || 'I';
+  if (subtitle) subtitle.textContent = guest.kind === 'named'
+    ? 'Invitation personnelle · session privée'
+    : 'Code commun · session privée sur cet appareil';
+  if (!quota) return;
+  quota.hidden = false;
+  const percentEl = $('#guest-quota-percent');
+  const fill = $('#guest-quota-fill');
+  const text = $('#guest-quota-text');
+  if (guest.kind === 'named' && Number.isFinite(guest.tokenQuota)) {
+    const percent = Math.min(100, Math.max(0, Number(guest.tokenQuotaPercent) || 0));
+    if (percentEl) percentEl.textContent = String(percent).replace('.', ',') + ' %';
+    if (fill) fill.style.width = percent + '%';
+    if (text) text.textContent = fmtInt(guest.tokensUsed) + ' / ' + fmtInt(guest.tokenQuota) +
+      ' tokens utilisés · ' + fmtInt(guest.tokensRemaining) + ' restants';
+  } else {
+    if (percentEl) percentEl.textContent = 'Code commun';
+    if (fill) fill.style.width = '0%';
+    if (text) text.textContent = 'Aucun quota personnel en tokens. Limites quotidiennes de messages appliquées.';
+  }
 }
 function showGuestLogin(message) {
   if (!GUEST_MODE) return;
@@ -783,6 +835,7 @@ async function guestHeartbeat() {
   try {
     const data = await guestJson('/api/guest/heartbeat', { method: 'POST', body: '{}' });
     if (data.settings) guestSettings = data.settings;
+    if (data.guest) renderGuestQuota(data.guest);
     if (data.enabled === false && guestEnabledKnown) {
       guestEnabledKnown = false;
       showError('L’accès invité est temporairement coupé par l’administrateur.');
@@ -807,6 +860,7 @@ function stopGuestHeartbeat() {
 }
 async function afterGuestLogin(data) {
   if (data && data.settings) guestSettings = data.settings;
+  if (data && data.guest) renderGuestQuota(data.guest);
   guestEnabledKnown = !data || data.enabled !== false;
   hideGuestLogin();
   startGuestHeartbeat();
@@ -1205,6 +1259,7 @@ async function generate() {
   }
   conv.updatedAt = Date.now();
   saveConversations(); renderMessages(); renderSession(); renderWelcome();
+  if (GUEST_MODE) guestHeartbeat();
   finishStreaming();
 }
 function normUsage(u) {
@@ -1288,14 +1343,6 @@ function renderSide() {
       esc(m.content || '').replace(/\n/g, '<br>') + '</div>'
     : '<div class="side-msg assistant">' + contentWithReasoning(m) +
       '<div class="side-meta">' + metaBadges(m) + '</div></div>').join('');
-  box.querySelectorAll('.copy-code').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const code = btn.closest('.code-block').querySelector('code');
-      navigator.clipboard.writeText(code ? code.textContent : '').then(() => {
-        const old = btn.innerHTML; btn.textContent = 'Copié ✓'; setTimeout(() => { btn.innerHTML = old; }, 1400);
-      });
-    });
-  });
   requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
 }
 function showSideError(text, retryFn) {
@@ -1445,6 +1492,7 @@ async function generateSide() {
     sessionTokens += assistant.usage.total;
   }
   saveConversations(); renderSide(); renderSession();
+  if (GUEST_MODE) guestHeartbeat();
   finishSideStreaming();
 }
 function finishSideStreaming() {
@@ -1491,10 +1539,63 @@ function dictate(inputEl, btn) {
 /* ---------------- Modals / sidebar ---------------- */
 function openModal(sel) { $(sel).hidden = false; }
 function closeModal(sel) { $(sel).hidden = true; }
+const LS_SIDEBAR_COLLAPSED = 'cartel_ai_sidebar_collapsed';
+function isMobileSidebar() { return window.matchMedia('(max-width: 900px)').matches; }
+function syncSidebarControls() {
+  const sidebar = $('#sidebar');
+  const expanded = isMobileSidebar()
+    ? sidebar.classList.contains('open')
+    : !document.body.classList.contains('sidebar-collapsed');
+  for (const id of ['#btn-open-sidebar', '#btn-close-sidebar']) {
+    const button = $(id);
+    if (button) button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  }
+  const openButton = $('#btn-open-sidebar');
+  if (openButton) {
+    openButton.setAttribute('aria-label', expanded
+      ? 'Masquer la barre latérale' : 'Afficher la barre latérale');
+  }
+}
+function setSidebarCollapsed(collapsed, persist) {
+  document.body.classList.toggle('sidebar-collapsed', Boolean(collapsed));
+  if (persist !== false) {
+    try { localStorage.setItem(LS_SIDEBAR_COLLAPSED, collapsed ? '1' : '0'); } catch { /* mémoire seulement */ }
+  }
+  syncSidebarControls();
+}
+function openSidebar() {
+  if (isMobileSidebar()) {
+    $('#sidebar').classList.add('open');
+    $('#scrim').hidden = false;
+    syncSidebarControls();
+  } else {
+    setSidebarCollapsed(false);
+  }
+}
+function closeSidebar() {
+  if (isMobileSidebar()) {
+    $('#sidebar').classList.remove('open');
+    if (!$('#side-panel').classList.contains('open')) $('#scrim').hidden = true;
+    syncSidebarControls();
+  } else {
+    setSidebarCollapsed(true);
+  }
+}
+function toggleSidebar() {
+  if (isMobileSidebar()) {
+    if ($('#sidebar').classList.contains('open')) closeSidebar();
+    else openSidebar();
+  } else {
+    setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+  }
+}
 function closeSidebarMobile() {
+  // Compatibilité des appels existants : ferme les tiroirs mobiles, sans
+  // modifier la préférence desktop mémorisée.
   $('#sidebar').classList.remove('open');
   $('#side-panel').classList.remove('open');
   $('#scrim').hidden = true;
+  syncSidebarControls();
 }
 function autoGrow(el) {
   el.style.height = 'auto';
@@ -1513,13 +1614,32 @@ function init() {
     conversations = [conv]; activeId = conv.id; saveConversations();
   }
   applyGuestUi();
+  try {
+    setSidebarCollapsed(localStorage.getItem(LS_SIDEBAR_COLLAPSED) === '1', false);
+  } catch { syncSidebarControls(); }
   renderAll();
 
   $('#btn-new').addEventListener('click', () => { newConversation(); closeSidebarMobile(); });
   $('#conv-search').addEventListener('input', renderConvList);
-  $('#btn-open-sidebar').addEventListener('click', () => { $('#sidebar').classList.add('open'); $('#scrim').hidden = false; });
-  $('#btn-close-sidebar').addEventListener('click', closeSidebarMobile);
+  $('#btn-open-sidebar').addEventListener('click', toggleSidebar);
+  $('#btn-close-sidebar').addEventListener('click', closeSidebar);
   $('#scrim').addEventListener('click', closeSidebarMobile);
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest && event.target.closest('.copy-code');
+    if (!button) return;
+    let source = '';
+    try { source = decodeURIComponent(button.dataset.copySource || ''); }
+    catch { source = button.closest('.code-block')?.querySelector('code')?.textContent || ''; }
+    const old = button.innerHTML;
+    try {
+      await copyTextExact(source);
+      button.textContent = 'Copié ✓';
+    } catch {
+      button.textContent = 'Copie impossible';
+      showError('Copie impossible dans ce navigateur. Sélectionne le code manuellement.');
+    }
+    setTimeout(() => { button.innerHTML = old; }, 1400);
+  });
 
   const openModelPicker = async (target) => {
     modelTarget = target;
@@ -1754,11 +1874,14 @@ function init() {
   window.addEventListener('resize', () => {
     document.body.classList.add('resizing');
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { document.body.classList.remove('resizing'); renderModelButton(); }, 160);
+    resizeTimer = setTimeout(() => { document.body.classList.remove('resizing'); renderModelButton(); syncSidebarControls(); }, 160);
   });
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
       e.preventDefault(); newConversation(); closeSidebarMobile();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+      e.preventDefault(); toggleSidebar();
     }
   });
 
@@ -1783,6 +1906,8 @@ function init() {
     if (logoutBtn) logoutBtn.addEventListener('click', async () => {
       try { await guestJson('/api/guest/logout', { method: 'POST', body: '{}' }); } catch { /* session locale fermée */ }
       stopGuestHeartbeat();
+      guestProfile = null;
+      renderGuestQuota(null);
       guestModelsLive = false;
       showGuestLogin('');
       closeSidebarMobile();
