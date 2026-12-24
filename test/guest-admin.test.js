@@ -547,3 +547,240 @@ test('origine derrière proxy : hôte interne + X-Forwarded-Host public', async 
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('v11 invités nommés, code unique, quota tokens et compatibilité', async () => {
+  const captured = [];
+  const mock = await startMockUpstream(captured);
+  const mockPort = mock.address().port;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-v11-test-'));
+  const env = {
+    CARTEL_DATA_DIR: dataDir,
+    CARTEL_TEST_MODE: '1',
+    CARTEL_TEST_UPSTREAM_URL: 'http://127.0.0.1:' + mockPort + '/v1',
+    CARTEL_ADMIN_PASSWORD: FAKE.adminPassword,
+    CARTEL_SESSION_SECRET: FAKE.sessionSecret,
+    CARTEL_GUEST_CODE: FAKE.guestCode,
+    CARTEL_STANDARD_API_KEY: FAKE.standardKey,
+  };
+  const app = await startApp(env);
+  const admin = makeClient();
+  const amina = makeClient();
+  const aminaSecondDevice = makeClient();
+  const bob = makeClient();
+  const shared = makeClient();
+  const sharedSecond = makeClient();
+  const chatBody = {
+    access: 'standard',
+    model: 'qwen/qwen4-35b-a3b-uncensored',
+    messages: [{ role: 'user', content: 'salut' }],
+    stream: true,
+  };
+  try {
+    let r = await request(app, admin, '/api/admin/login', {
+      method: 'POST', body: { password: FAKE.adminPassword },
+    });
+    assert.equal(r.status, 200, r.text);
+
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: '', tokenQuota: 12 },
+    });
+    assert.equal(r.status, 400);
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: 'Amina', tokenQuota: 0 },
+    });
+    assert.equal(r.status, 400);
+
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: 'Amina', tokenQuota: 12 },
+    });
+    assert.equal(r.status, 201, r.text);
+    const aminaId = r.json.guest.id;
+    const firstCode = r.json.invitationCode;
+    assert.match(firstCode, /^CARTEL-[A-Z0-9]{8}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    assert.equal(r.json.guest.name, 'Amina');
+    assert.equal(r.json.guest.codeStatus, 'pending');
+    assert.equal(r.json.guest.tokenQuota, 12);
+    assert.equal(r.json.guest.tokensUsed, 0);
+    assert.equal(r.json.guest.tokensRemaining, 12);
+    assert.equal(r.json.stats.registeredGuests, 1);
+
+    let dataText = fs.readFileSync(path.join(dataDir, 'cartel-admin.json'), 'utf8');
+    assert.ok(!dataText.includes(firstCode), 'code personnel en clair dans les données');
+    assert.match(dataText, /"kind": "named"/);
+    assert.match(dataText, /scrypt/);
+
+    // Régénération avant usage : ancien code mort, nouveau code unique.
+    r = await request(app, admin, '/api/admin/guests/' + aminaId + '/regenerate-code', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    const aminaCode = r.json.invitationCode;
+    assert.notEqual(aminaCode, firstCode);
+    r = await request(app, makeClient(), '/api/guest/login', {
+      method: 'POST', body: { code: firstCode },
+    });
+    assert.equal(r.status, 401);
+
+    r = await request(app, amina, '/api/guest/login', {
+      method: 'POST', body: { code: aminaCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.name, 'Amina');
+    assert.equal(r.json.guest.codeStatus, 'used');
+    assert.equal(r.json.guest.tokensRemaining, 12);
+
+    // Même appareil déjà connecté : pas une seconde consommation.
+    r = await request(app, amina, '/api/guest/login', {
+      method: 'POST', body: { code: aminaCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    // Second appareil : code déjà utilisé, refusé.
+    r = await request(app, aminaSecondDevice, '/api/guest/login', {
+      method: 'POST', body: { code: aminaCode },
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error.code, 'guest_invitation_used');
+
+    // Usage mocké = 5 tokens par génération. Quota 12 : 5, 10, puis 15
+    // (dépassement de la génération en cours), ensuite blocage.
+    for (const expectedUsed of [5, 10, 15]) {
+      r = await request(app, amina, '/api/guest/chat', { method: 'POST', body: chatBody });
+      assert.equal(r.status, 200, r.text);
+      r = await request(app, amina, '/api/guest/heartbeat', { method: 'POST', body: {} });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.guest.tokensUsed, expectedUsed);
+      assert.equal(r.json.guest.tokensRemaining, Math.max(0, 12 - expectedUsed));
+    }
+    const callsBeforeBlock = captured.filter((c) => c.url === '/v1/chat/completions').length;
+    r = await request(app, amina, '/api/guest/chat', { method: 'POST', body: chatBody });
+    assert.equal(r.status, 429);
+    assert.equal(r.json.error.code, 'guest_token_quota_exhausted');
+    assert.equal(captured.filter((c) => c.url === '/v1/chat/completions').length, callsBeforeBlock);
+
+    // Augmenter le quota débloque immédiatement.
+    r = await request(app, admin, '/api/admin/guests/' + aminaId + '/quota', {
+      method: 'POST', body: { tokenQuota: 20 },
+    });
+    assert.equal(r.status, 200, r.text);
+    let summary = r.json.guests.find((g) => g.id === aminaId);
+    assert.equal(summary.tokensUsed, 15);
+    assert.equal(summary.tokensRemaining, 5);
+    r = await request(app, amina, '/api/guest/chat', {
+      method: 'POST', body: Object.assign({}, chatBody, { stream: false }),
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, amina, '/api/guest/me');
+    assert.equal(r.json.guest.tokensUsed, 20);
+    assert.equal(r.json.guest.tokensRemaining, 0);
+
+    // Bob : révocation avant usage, régénération, déconnexion, révocation
+    // après usage puis nouveau code, quota conservé.
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: 'Bob', tokenQuota: 100 },
+    });
+    assert.equal(r.status, 201, r.text);
+    const bobId = r.json.guest.id;
+    const bobFirstCode = r.json.invitationCode;
+    r = await request(app, admin, '/api/admin/guests/' + bobId + '/revoke', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200);
+    summary = r.json.guests.find((g) => g.id === bobId);
+    assert.equal(summary.codeStatus, 'revoked');
+    r = await request(app, bob, '/api/guest/login', {
+      method: 'POST', body: { code: bobFirstCode },
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error.code, 'guest_invitation_revoked');
+
+    r = await request(app, admin, '/api/admin/guests/' + bobId + '/regenerate-code', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    const bobCode = r.json.invitationCode;
+    r = await request(app, bob, '/api/guest/login', {
+      method: 'POST', body: { code: bobCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, bob, '/api/guest/logout', { method: 'POST', body: {} });
+    assert.equal(r.status, 200);
+    r = await request(app, makeClient(), '/api/guest/login', {
+      method: 'POST', body: { code: bobCode },
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error.code, 'guest_invitation_used');
+    r = await request(app, admin, '/api/admin/stats');
+    summary = r.json.guests.find((g) => g.id === bobId);
+    assert.equal(summary.codeStatus, 'used');
+    assert.equal(summary.hasSession, false);
+    assert.equal(summary.tokenQuota, 100);
+
+    // Code commun : session existante conservée si désactivé, nouvelle
+    // connexion générique bloquée, invitations personnelles intactes.
+    r = await request(app, shared, '/api/guest/login', {
+      method: 'POST', body: { code: FAKE.guestCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.kind, 'shared');
+    assert.equal(r.json.guest.tokenQuota, null);
+    r = await request(app, admin, '/api/admin/settings', {
+      method: 'PUT', body: { sharedCodeEnabled: false },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.settings.sharedCodeEnabled, false);
+    r = await request(app, shared, '/api/guest/heartbeat', { method: 'POST', body: {} });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, sharedSecond, '/api/guest/login', {
+      method: 'POST', body: { code: FAKE.guestCode },
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error.code, 'guest_shared_code_disabled');
+    r = await request(app, admin, '/api/admin/settings', {
+      method: 'PUT', body: { sharedCodeEnabled: true },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, sharedSecond, '/api/guest/login', {
+      method: 'POST', body: { code: FAKE.guestCode },
+    });
+    assert.equal(r.status, 200, r.text);
+
+    dataText = fs.readFileSync(path.join(dataDir, 'cartel-admin.json'), 'utf8');
+    for (const code of [firstCode, aminaCode, bobFirstCode, bobCode]) {
+      assert.ok(!dataText.includes(code), 'code personnel en clair dans les données');
+    }
+    assert.ok(!app.stderr().includes(aminaCode), 'code personnel dans les logs');
+    r = await request(app, admin, '/api/admin/stats');
+    assert.ok(!r.text.includes(aminaCode), 'code personnel renvoyé dans les stats');
+  } finally {
+    await stopApp(app);
+    await new Promise((resolve) => mock.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('v11 interface : copie exacte, quota invité, barre repliable', () => {
+  const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
+  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
+  assert.match(index, /v11-invites-quota/);
+  assert.match(index, /\/app\.js\?v=11/);
+  assert.match(index, /id="guest-quota"/);
+  assert.match(index, /body\.sidebar-collapsed #sidebar/);
+  assert.match(appJs, /data-copy-source/);
+  assert.match(appJs, /encodeURIComponent\(source\)/);
+  assert.match(appJs, /code-gutter/);
+  assert.match(appJs, /copyTextExact\(source\)/);
+  assert.match(appJs, /cartel_ai_sidebar_collapsed/);
+  assert.match(appJs, /toggleSidebar/);
+  assert.match(appJs, /renderGuestQuota/);
+  assert.ok(!appJs.includes("code ? code.textContent : ''"),
+    'ancien bouton Copier basé sur le texte rendu encore présent');
+  assert.match(adminHtml, /v11-invites-quota/);
+  assert.match(adminHtml, /id="create-guest-form"/);
+  assert.match(adminHtml, /id="invitation-code-panel"/);
+  assert.match(adminHtml, /id="set-shared-code-enabled"/);
+  assert.match(adminJs, /\/api\/admin\/guests/);
+  assert.match(adminJs, /regenerate-code/);
+  assert.match(adminJs, /tokensRemaining/);
+});
