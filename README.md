@@ -1,95 +1,92 @@
 # Cartel AI — version Altare
 
-**Cartel AI** est un chat multi-modèles en français utilisant l'API **Inferway** comme fournisseur (`https://api.inferway.ai/v1`, compatible OpenAI),
-avec sélection entre tous les modèles IA disponibles avec **ta propre clé API**.
-Interface sombre fidèle à la maquette approuvée (fond noir charbon, accent rouge corail) :
-colonne conversations groupées par date, chat central, **chat latéral** fonctionnel qui répond
-avec le contexte de la conversation principale sans polluer son historique, streaming mot à mot,
-historique local, export Markdown.
+**Cartel AI** est un chat multi-modèles en français, **deux fournisseurs dans la même app** :
+**Inferway** (`https://api.inferway.ai/v1`) et **Rev9** (`https://api.rev9.top/v1`),
+tous deux compatibles OpenAI, avec **tes propres clés API**, une par fournisseur.
+Même serveur, même slot Altare, même interface sombre fidèle à la maquette approuvée :
+colonne conversations groupées par date, chat central, **chat latéral** fonctionnel avec
+fournisseur et modèle indépendants, streaming, historique local, export Markdown.
 
-## Sécurité de la clé API
+## Sécurité des clés API
 
-- La clé est saisie dans l'app (champ masqué, bouton tester, bouton supprimer).
-- Elle est stockée **uniquement dans le navigateur** (`localStorage`) et envoyée
-  **uniquement à `api.inferway.ai`**, directement par le navigateur.
-- Le serveur Node ne sert que les fichiers statiques : aucun proxy, la clé ne transite
-  jamais par ce serveur, n'y est jamais journalisée, et n'est jamais codée en dur.
-- Pense à ressaisir ta clé sur chaque appareil/navigateur.
+- Une clé par fournisseur, saisie dans l'app (champ masqué, tester, supprimer).
+- Chaque clé est stockée **uniquement dans le navigateur** (`localStorage`, clés séparées
+  Inferway / Rev9) et envoyée **uniquement à son fournisseur**, par le navigateur.
+- Le serveur Node ne sert que les fichiers statiques : aucun proxy, aucune clé ne transite
+  par ce serveur, aucune variable d'environnement secrète.
+- CSP : `connect-src 'self' https://api.inferway.ai https://api.rev9.top`, rien d'autre.
+- Pense à ressaisir tes clés sur chaque appareil/navigateur.
+
+## Fournisseurs et modèles
+
+- **Choix du fournisseur** dans la barre de saisie (chat principal et chat latéral
+  indépendants), et onglets Inferway / Rev9 dans le sélecteur de modèles.
+  Chaque conversation indique son fournisseur et son modèle ; changer de fournisseur
+  ou de modèle en cours de conversation laisse un indicateur discret dans le fil.
+- **Inferway** : sélecteur rempli en direct depuis `GET /v1/models`, repli sur la liste
+  vérifiée des 28 modèles. Modèle par défaut `qwen/qwen4-35b-a3b-uncensored`
+  (quota gratuit 1,5 M tokens/jour, comme `qwen/qwen4-35b-a3b`) ; les autres modèles
+  demandent un solde Inferway, prix affichés.
+- **Rev9** : aucun catalogue inventé. Sans clé, état vide honnête ; avec ta clé, modèles
+  lus en direct depuis `GET /v1/models`. Prix, contexte et capacités (vision,
+  raisonnement, gratuit) affichés seulement si l'API les retourne réellement ;
+  coût par réponse calculé seulement si des prix explicites par million de tokens
+  sont fournis.
+- Recherche, filtre par famille, filtres gratuit / vision / raisonnement seulement
+  quand les données du fournisseur les contiennent.
 
 ## Fonctionnalités
 
-- Sélecteur de modèles rempli en direct depuis `GET /v1/models` avec ta clé,
-  repli sur la liste vérifiée des 28 modèles du catalogue Inferway.
-  Recherche, filtres famille / vision / raisonnement / gratuit, prix et contexte affichés,
-  avertissement sur les modèles payants (solde requis).
-- Modèle par défaut : `qwen/qwen4-35b-a3b-uncensored` (quota gratuit 1,5 M tokens/jour,
-  comme `qwen/qwen4-35b-a3b`). Les autres modèles demandent un solde Inferway.
-- Conversations multiples sauvegardées localement, groupées Aujourd'hui / Cette semaine :
-  renommer, supprimer, exporter (menu trois points), recherche, raccourci Ctrl+N,
-  changement de modèle en cours de conversation avec indicateur discret et badges
-  modèle / tokens / coût sous chaque réponse.
-- Chat latéral indépendant : modèle et effort propres (Ultra par défaut), réponses basées
-  sur le contexte de la conversation principale, historique latéral séparé par conversation.
-- Barre de saisie façon maquette : badge Accès complet, sélecteur de modèle avec mention
-  gratuit ou prix, sélecteur d'effort (Élevé par défaut), dictée vocale si le navigateur la supporte.
-- Streaming SSE mot à mot avec bouton arrêter, raisonnement repliable (`reasoning_content`),
-  Markdown avec code coloré et boutons copier, régénérer, modifier et renvoyer.
-- Prompt système et réglages par conversation : température, max tokens, effort de raisonnement.
-- Envoi d'images pour les modèles vision, tokens et coût estimé par réponse et par session.
-- Erreurs claires en français (401 clé invalide, 402 solde insuffisant, 429 limite,
-  5xx modèle indisponible) avec réessayer et backoff automatique sur 429/5xx.
-- Responsive mobile et desktop, accessibilité clavier, mouvement réduit respecté.
-- En-têtes de sécurité côté serveur, CSP limitée aux appels vers `api.inferway.ai`.
+- Conversations multiples locales, groupées Aujourd'hui / Cette semaine : renommer,
+  supprimer, exporter Markdown, recherche, Ctrl+N, badges fournisseur · modèle /
+  tokens / coût sous chaque réponse.
+- Chat latéral indépendant : fournisseur, modèle et effort propres (Ultra par défaut),
+  contexte de la conversation principale, historique latéral séparé par conversation.
+- Streaming SSE avec bouton arrêter, repli non-streaming si la réponse est du JSON,
+  raisonnement repliable si le modèle le fournit, Markdown avec code coloré et copier,
+  régénérer, modifier et renvoyer.
+- Prompt système et réglages par conversation, images jointes, dictée vocale si le
+  navigateur la supporte.
+- Erreurs françaises par fournisseur (401, 402, 403, 404, 429, 5xx, réseau/CORS)
+  avec réessayer et backoff ; si un fournisseur refuse les paramètres optionnels
+  (400), un retry automatique les retire.
+- Responsive, clavier, mouvement réduit respecté. CSS intégral inline dans
+  `public/index.html` (un seul fichier porte le rendu), JS versionné, anti-cache.
 
 ## Lancer en local
 
-Prérequis : Node.js ≥ 20. Zéro dépendance npm.
+Node.js ≥ 20, zéro dépendance npm.
 
 ```bash
 npm start
 # puis ouvrir http://localhost:3000
 ```
 
-Le serveur écoute `0.0.0.0:$PORT` (`PORT` vaut 3000 par défaut en local).
+Serveur `0.0.0.0:$PORT` (3000 par défaut), `GET /api/health` →
+`{"ok":true,"app":"cartel-ai"}`.
 
 ## Déployer sur Altare
 
-Altare App Hosting déploie depuis GitHub. Cartel AI est en ligne sur
-`chatbot-inferway.go.altare.global` depuis le dépôt `darkfree237-debug/chatbot-inferway`
-(auto-déploiement à chaque push sur `main`) ; procédure de création d'une app :
-
-1. Pousse ce dossier dans un dépôt GitHub (fichiers à la racine du dépôt).
-2. Sur [console.altare.gg](https://console.altare.gg) → **Apps** → **Create app** →
-   source **GitHub** → choisis le dépôt et la branche `main`.
-3. Runtime **Node.js**, commande de démarrage **`npm start`**
-   (aucune commande d'installation nécessaire : zéro dépendance).
-4. Choisis une région et des ressources modestes (l'app ne sert que du statique :
-   256 MiB / 25 % CPU / 512 MiB suffisent largement si la région a de la capacité).
-5. Crée l'app : Altare fournit une URL HTTPS `*.go.altare.global` et redéploie
-   automatiquement à chaque push sur `main`.
-6. Aucune variable d'environnement n'est requise : pas de secret côté serveur.
-
-### Limite Always Free : une seule app slot
-
-Le compte Altare **Always Free** ne donne qu'**une seule app slot**. Le 2026-12-24,
-Dark a choisi de remplacer CARIMO EMPIRE Pro par ce chatbot : l'app Altare CARIMO a été
-supprimée (son dépôt GitHub reste intact) et Cartel AI occupe le slot. Héberger une
-deuxième app demanderait un plan avec plus de slots ou un autre hébergeur.
+Cartel AI est en ligne sur `chatbot-inferway.go.altare.global` depuis le dépôt
+`darkfree237-debug/chatbot-inferway` (auto-déploiement à chaque push sur `main`,
+ressources 1 GiB / 50 % CPU / 2 GiB, Amsterdam). Aucune variable d'environnement
+requise. Le compte Always Free n'a qu'**une seule app slot**, occupée par Cartel AI :
+l'intégration Rev9 dans la même app évite tout second slot.
 
 ## Structure
 
 ```
-server.js          Serveur statique Node natif (0.0.0.0:$PORT, en-têtes de sécurité, CSP)
-public/index.html  Interface
-public/styles.css  Interface sombre Cartel AI (maquette), motion, responsive
-public/app.js      Logique : modèles, clé locale, streaming SSE, Markdown, historique
+server.js          Serveur statique Node natif, en-têtes de sécurité, CSP deux fournisseurs
+public/index.html  Interface complète, CSS intégral inline, meta v6
+public/app.js      Logique deux fournisseurs, clés locales, streaming, historique
 package.json       npm start → node server.js
 ```
 
-## Limites connues
+## Limites et inconnues
 
-- L'historique et la clé vivent dans le navigateur : changer d'appareil = repartir à vide
-  (exporte tes conversations en Markdown pour les conserver).
-- Les prix affichés sont ceux du catalogue Inferway vérifié le 2026-12-24 ; le coût par
-  réponse est une estimation à partir des tokens renvoyés par l'API.
-- Le quota gratuit et les prix peuvent évoluer côté Inferway.
+- Historique et clés dans le navigateur : changer d'appareil = repartir à vide
+  (export Markdown pour conserver les conversations).
+- Prix Inferway vérifiés le 2026-12-24 ; coût estimé depuis les tokens renvoyés.
+- Rev9 : vérifié seulement la base API et le 401 sans clé au format OpenAI.
+  Catalogue réel du compte, prix, contextes, capacités, streaming effectif,
+  erreurs exactes, limites et CORS restent à confirmer avec la vraie clé dans l'app.

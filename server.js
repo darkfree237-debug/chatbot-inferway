@@ -2,7 +2,7 @@
 /* Cartel AI — serveur statique Node natif, zéro dépendance.
    Écoute 0.0.0.0:$PORT (Altare App Hosting / local).
    Aucun proxy : la clé API de l'utilisateur reste dans son navigateur
-   et n'est envoyée qu'à https://api.inferway.ai par le navigateur. */
+   et n'est envoyée qu'à son fournisseur (api.inferway.ai ou api.rev9.top). */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -25,14 +25,14 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-// CSP : le navigateur ne peut appeler que l'API Inferway en plus de cette origine.
+// CSP : le navigateur ne peut appeler que les API Inferway et Rev9 en plus de cette origine.
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://api.inferway.ai",
+  "connect-src 'self' https://api.inferway.ai https://api.rev9.top",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

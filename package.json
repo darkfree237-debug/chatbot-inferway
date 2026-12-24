@@ -1,5 +1,5 @@
 {
-  "description": "Cartel AI — chat multi-modèles via l'API Inferway, sélection entre tous les modèles IA avec ta propre clé API, déployable sur Altare",
+  "description": "Cartel AI — chat multi-modèles, fournisseurs Inferway et Rev9, clés API locales par fournisseur, déployable sur Altare",
   "engines": {
     "node": ">=20"
   },
@@ -10,5 +10,5 @@
     "start": "node server.js"
   },
   "type": "commonjs",
-  "version": "1.1.0"
+  "version": "1.2.0"
 }
