@@ -122,18 +122,61 @@ function rateLimited(req) {
 }
 
 // Même origine uniquement : Origin (envoyé par le navigateur en POST) ou,
-// à défaut, Referer, doit désigner exactement l'hôte de la requête.
+// à défaut, Referer, doit désigner exactement un hôte légitime de la requête.
+//
+// Derrière le proxy Altare/Cloudflare, req.headers.host vu par Node peut
+// être un hôte interne (nom de conteneur, port interne) différent de
+// l'hôte public affiché dans le navigateur : comparer Origin au seul
+// en-tête Host rejetait alors des requêtes légitimes même origine
+// (« Origine refusée » en production, alors que les tests locaux, où
+// Host correspond, passaient). On accepte donc aussi le premier
+// X-Forwarded-Host comme candidat supplémentaire.
+//
+// Pourquoi ce n'est pas une faille : X-Forwarded-Host n'est accepté que
+// comme candidat comparé à l'Origin du navigateur. Un navigateur ne peut
+// pas forger son Origin : un site tiers qui envoie une requête cross-site
+// présente son propre Origin, qui ne correspondra jamais à notre hôte
+// public, même s'il forge X-Forwarded-Host. Et Sec-Fetch-Site cross-site
+// ou same-site reste refusé dans tous les cas.
+function firstForwardedValue(value) {
+  if (typeof value !== 'string') return '';
+  return value.split(',')[0].trim().toLowerCase();
+}
+
 function sameOrigin(req) {
-  const host = req.headers.host;
-  if (!host) return false;
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return false;
   const candidate = req.headers.origin || req.headers.referer;
   if (!candidate) return false;
   let parsed;
   try { parsed = new URL(candidate); } catch { return false; }
-  if (parsed.host !== host) return false;
-  const site = req.headers['sec-fetch-site'];
-  if (site && site !== 'same-origin' && site !== 'none') return false;
-  return true;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  // Le protocole public annoncé par le proxy sert à normaliser les ports
+  // par défaut (un X-Forwarded-Host « …:443 » doit correspondre à un
+  // Origin https sans port). Il ne sert pas de veto : un proxy qui
+  // annoncerait le protocole interne ne doit pas recasser les requêtes
+  // légitimes, c'est l'hôte de l'Origin qui décide.
+  const forwardedProto = firstForwardedValue(req.headers['x-forwarded-proto']);
+  const scheme = (forwardedProto === 'http' || forwardedProto === 'https')
+    ? forwardedProto : parsed.protocol.slice(0, -1);
+  const normalizeHost = (value) => {
+    let host = String(value || '').trim().toLowerCase();
+    if (scheme === 'https' && host.endsWith(':443')) host = host.slice(0, -4);
+    if (scheme === 'http' && host.endsWith(':80')) host = host.slice(0, -3);
+    return host;
+  };
+  const legitimateHosts = new Set();
+  const directHost = normalizeHost(req.headers.host);
+  if (directHost) legitimateHosts.add(directHost);
+  const forwardedHost = firstForwardedValue(req.headers['x-forwarded-host']);
+  // Hôte simple uniquement : nom ou IP, port optionnel, aucun caractère
+  // permettant d'injecter un chemin, un userinfo ou un second hôte.
+  if (/^[a-z0-9._-]+(:\d{1,5})?$/.test(forwardedHost) ||
+      /^\[[0-9a-f:]+\](:\d{1,5})?$/.test(forwardedHost)) {
+    legitimateHosts.add(normalizeHost(forwardedHost));
+  }
+  if (!legitimateHosts.size) return false;
+  return legitimateHosts.has(normalizeHost(parsed.host));
 }
 
 function readBody(req, limit) {
@@ -1371,7 +1414,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '1.5.0',
+        version: '1.5.1',
         guestConfigured: guestReady(),
         adminConfigured: ADMIN_CONFIGURED && !state.dataError,
       }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });

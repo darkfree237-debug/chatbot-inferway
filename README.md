@@ -225,7 +225,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 1.5.0
+package.json              npm start / npm test, version 1.5.1
 data/                     Données admin locales, ignorées par Git
 ```
 
