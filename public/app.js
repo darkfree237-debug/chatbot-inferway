@@ -58,6 +58,7 @@ let modelsLive = false;
 let conversations = loadConversations();
 let activeId = localStorage.getItem(LS_ACTIVE) || (conversations[0] && conversations[0].id) || null;
 let attachedImage = null; // data URL
+let sideAttachedImage = null; // data URL chat latéral
 let abortCtrl = null;
 let streaming = false;
 let sessionTokens = 0, sessionCost = 0;
@@ -121,12 +122,15 @@ function ensureConv() { return activeConv() || newConversation(); }
 
 /* ---------------- Markdown (rendu sûr, maison) ---------------- */
 function highlight(code) {
-  let h = esc(code);
-  h = h.replace(/(\/\/[^\n]*|#[^\n]*)/g, '<span class="tok-c">$1</span>');
-  h = h.replace(/(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;|`[^`]*?`)/g, '<span class="tok-s">$1</span>');
-  h = h.replace(/\b(const|let|var|function|return|if|else|for|while|class|import|from|export|new|await|async|def|print|True|False|None|true|false|null|void|int|public|private|static)\b/g, '<span class="tok-k">$1</span>');
-  h = h.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-n">$1</span>');
-  return h;
+  const re = /(\/\/[^\n]*|#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`[^`]*`)|\b(const|let|var|function|return|if|else|for|while|class|import|from|export|new|await|async|def|print|True|False|None|true|false|null|void|int|public|private|static)\b|\b(\d+(?:\.\d+)?)\b/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(code)) !== null) {
+    out += esc(code.slice(last, m.index));
+    const cls = m[1] ? 'tok-c' : m[2] ? 'tok-s' : m[3] ? 'tok-k' : 'tok-n';
+    out += '<span class="' + cls + '">' + esc(m[0]) + '</span>';
+    last = m.index + m[0].length;
+  }
+  return out + esc(code.slice(last));
 }
 function inlineMd(s) {
   let h = esc(s);
@@ -296,6 +300,16 @@ function metaBadges(m) {
   }
   return out.join('');
 }
+function contentWithReasoning(m, open) {
+  const content = m.content || '';
+  if (!m.reasoning) return '<div class="md">' + renderMarkdown(content) + '</div>';
+  const splitAt = content.indexOf('\n\n');
+  if (splitAt < 0)
+    return '<div class="md">' + renderMarkdown(content) + '</div>' + reasoningHtml(m.reasoning, open);
+  return '<div class="md">' + renderMarkdown(content.slice(0, splitAt)) + '</div>' +
+    reasoningHtml(m.reasoning, open) +
+    '<div class="md">' + renderMarkdown(content.slice(splitAt + 2)) + '</div>';
+}
 function msgHtml(m, idx) {
   if (m.role === 'notice') {
     return '<div class="notice" role="status"><span class="swap" aria-hidden="true">⇄</span>' + esc(m.content) + '</div>';
@@ -309,8 +323,7 @@ function msgHtml(m, idx) {
       '<button data-mact="edit" data-idx="' + idx + '">✎ Modifier</button></div></div></article>';
   }
   return '<article class="msg assistant"><span class="robot" aria-hidden="true">' + ROBOT_SVG + '</span>' +
-    '<div class="body">' + reasoningHtml(m.reasoning) +
-    '<div class="md">' + renderMarkdown(m.content || '') + '</div>' +
+    '<div class="body">' + contentWithReasoning(m) +
     '<div class="msg-meta">' + metaBadges(m) + '</div>' +
     '<div class="msg-actions"><button data-mact="copy" data-idx="' + idx + '">⧉ Copier</button>' +
     '<button data-mact="regen" data-idx="' + idx + '">↻ Régénérer</button></div></div></article>';
@@ -356,7 +369,8 @@ function scrollBottom() {
 function renderModelButton() {
   const conv = activeConv();
   const id = conv ? conv.model : DEFAULT_MODEL;
-  $('#model-btn-name').textContent = id;
+  $('#model-btn-name').textContent = window.innerWidth <= 640 ? shortModel(id) : id;
+  $('#model-btn').title = 'Choisir le modèle IA — actuel : ' + id;
   const badge = $('#model-btn-badge');
   const meta = modelMeta(id);
   if (isFree(id)) { badge.textContent = 'gratuit'; badge.className = 'model-badge free'; }
@@ -374,7 +388,8 @@ function renderModelButton() {
 }
 
 function renderSession() {
-  $('#session-usage').textContent = 'Session : ' + fmtInt(sessionTokens) + ' tokens · ' + fmtCost(sessionCost);
+  const prof = $('#profile');
+  if (prof) prof.title = 'Session : ' + fmtInt(sessionTokens) + ' tokens · ' + fmtCost(sessionCost);
 }
 function renderAll() { renderConvList(); renderWelcome(); renderMessages(); renderModelButton(); renderSession(); renderTopTitle(); renderSide(); }
 
@@ -442,7 +457,7 @@ function renderModelList() {
     const price = m.free
       ? '<span class="badge free">gratuit · quota 1,5 M/jour</span>'
       : (m.priceIn != null
-        ? '<span class="badge paid">payant</span><br>' + m.priceIn + ' $ / ' + m.priceOut + ' $<br>par 1 M tokens'
+        ? '<span class="badge paid">payant</span> <span>' + m.priceIn + ' $ / ' + m.priceOut + ' $</span><br><span>par 1 M tokens</span>'
         : '<span class="badge paid">payant</span>');
     btn.innerHTML = '<span class="info"><span class="id">' + esc(m.id) + '</span>' +
       '<span class="sub" style="display:block">' + esc(tags) +
@@ -537,10 +552,10 @@ async function generate() {
   };
   const paint = () => {
     const el = bubbleEl(); if (!el) return;
-    el.innerHTML = reasoningHtml(assistant.reasoning, true) +
-      (assistant.content
-        ? '<div class="md">' + renderMarkdown(assistant.content) + '</div>'
-        : '<span class="typing" aria-label="Le modèle réfléchit"><i></i><i></i><i></i></span>') +
+    el.innerHTML = (assistant.content
+        ? contentWithReasoning(assistant, true)
+        : reasoningHtml(assistant.reasoning, true) +
+          '<span class="typing" aria-label="Le modèle réfléchit"><i></i><i></i><i></i></span>') +
       '<div class="msg-meta">' + metaBadges(assistant) +
       '<span class="meta-badge">génération…</span></div>';
     scrollBottom();
@@ -698,14 +713,16 @@ function renderSide() {
   if (!box) return;
   const side = conv ? ensureSide(conv) : { messages: [] };
   if (!side.messages.length) {
-    box.innerHTML = '<div class="side-empty"><span class="bubble-ico" aria-hidden="true">💬</span>' +
+    box.innerHTML = '<div class="side-empty"><span class="bubble-ico" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/><circle cx="8" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="17" cy="11.5" r="1" fill="currentColor" stroke="none"/></svg></span>' +
       '<p>Posez une question pour explorer<br>le contexte de cette session.</p></div>';
     return;
   }
   box.innerHTML = side.messages.map((m) => m.role === 'user'
-    ? '<div class="side-msg user">' + esc(m.content || '').replace(/\n/g, '<br>') + '</div>'
-    : '<div class="side-msg assistant">' + reasoningHtml(m.reasoning) +
-      '<div class="md">' + renderMarkdown(m.content || '') + '</div>' +
+    ? '<div class="side-msg user">' +
+      (m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe" style="max-width:220px;max-height:180px;border-radius:11px;display:block;margin-bottom:7px">' : '') +
+      esc(m.content || '').replace(/\n/g, '<br>') + '</div>'
+    : '<div class="side-msg assistant">' + contentWithReasoning(m) +
       '<div class="side-meta">' + metaBadges(m) + '</div></div>').join('');
   box.querySelectorAll('.copy-code').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -738,8 +755,14 @@ function sideContextMessages(conv) {
     conv.title + ' ---\n' + (main || '(conversation principale encore vide)');
   const msgs = [{ role: 'system', content: system }];
   for (const m of ensureSide(conv).messages) {
-    if (m.content && (m.role === 'user' || m.role === 'assistant'))
+    if (m.role === 'user' && m.image) {
+      msgs.push({ role: 'user', content: [
+        { type: 'text', text: m.content || 'Décris cette image.' },
+        { type: 'image_url', image_url: { url: m.image } },
+      ] });
+    } else if (m.content && (m.role === 'user' || m.role === 'assistant')) {
       msgs.push({ role: m.role, content: m.content });
+    }
   }
   return msgs;
 }
@@ -763,10 +786,10 @@ async function generateSide() {
   const paint = () => {
     const els = document.querySelectorAll('#side-messages .side-msg.assistant');
     const el = els[els.length - 1]; if (!el) return;
-    el.innerHTML = reasoningHtml(assistant.reasoning, true) +
-      (assistant.content
-        ? '<div class="md">' + renderMarkdown(assistant.content) + '</div>'
-        : '<span class="typing" aria-label="Le modèle réfléchit"><i></i><i></i><i></i></span>') +
+    el.innerHTML = (assistant.content
+        ? contentWithReasoning(assistant, true)
+        : reasoningHtml(assistant.reasoning, true) +
+          '<span class="typing" aria-label="Le modèle réfléchit"><i></i><i></i><i></i></span>') +
       '<div class="side-meta">' + metaBadges(assistant) + '</div>';
     const box = $('#side-messages'); box.scrollTop = box.scrollHeight;
   };
@@ -860,10 +883,18 @@ function sendSideMessage() {
   if (sideStreaming) return;
   const input = $('#side-input');
   const text = input.value.trim();
-  if (!text) return;
+  if (!text && !sideAttachedImage) return;
   const conv = ensureConv();
-  ensureSide(conv).messages.push({ role: 'user', content: text });
+  const meta = modelMeta(ensureSide(conv).model);
+  if (sideAttachedImage && !meta.vision) {
+    showSideError('Le modèle latéral ' + ensureSide(conv).model + ' ne semble pas accepter les images. Choisis un modèle « vision ».');
+    return;
+  }
+  ensureSide(conv).messages.push({ role: 'user', content: text, image: sideAttachedImage });
   input.value = ''; autoGrow(input);
+  sideAttachedImage = null;
+  const sp = $('#side-attach-preview'); sp.hidden = true; sp.innerHTML = '';
+  $('#side-file-input').value = '';
   saveConversations(); renderSide();
   generateSide();
 }
@@ -1033,6 +1064,25 @@ function init() {
   $('#btn-mic').addEventListener('click', (e) => dictate($('#input'), e.currentTarget));
   $('#side-mic').addEventListener('click', (e) => dictate($('#side-input'), e.currentTarget));
   $('#side-send').addEventListener('click', sendSideMessage);
+  $('#side-attach').addEventListener('click', () => $('#side-file-input').click());
+  $('#side-file-input').addEventListener('change', (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    if (file.size > 8 * 1024 * 1024) { showSideError('Image trop lourde (8 Mo maximum).'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      sideAttachedImage = reader.result;
+      const p = $('#side-attach-preview');
+      p.innerHTML = '<img src="' + sideAttachedImage + '" alt="Aperçu de l’image jointe">' +
+        '<span class="muted">' + esc(file.name) + '</span>' +
+        '<button class="btn-ghost small" id="side-attach-remove">Retirer</button>';
+      p.hidden = false;
+      $('#side-attach-remove').addEventListener('click', () => {
+        sideAttachedImage = null; p.hidden = true; p.innerHTML = '';
+        $('#side-file-input').value = '';
+      });
+    };
+    reader.readAsDataURL(file);
+  });
   $('#side-stop').addEventListener('click', () => { if (sideAbortCtrl) sideAbortCtrl.abort(); });
   const sideInput = $('#side-input');
   sideInput.addEventListener('input', () => autoGrow(sideInput));
@@ -1041,7 +1091,7 @@ function init() {
   });
   const sidePanel = $('#side-panel');
   $('#btn-toggle-side').addEventListener('click', () => {
-    if (window.innerWidth <= 1240) {
+    if (window.innerWidth <= 1400) {
       sidePanel.classList.toggle('open');
       $('#scrim').hidden = !sidePanel.classList.contains('open');
     } else {
@@ -1050,6 +1100,12 @@ function init() {
   });
   $('#btn-close-side').addEventListener('click', () => {
     sidePanel.classList.remove('open'); $('#scrim').hidden = true;
+  });
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    document.body.classList.add('resizing');
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { document.body.classList.remove('resizing'); renderModelButton(); }, 160);
   });
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {

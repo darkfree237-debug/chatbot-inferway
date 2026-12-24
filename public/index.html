@@ -22,22 +22,20 @@
     </div>
     <button id="btn-new" class="btn-new"><span class="plus" aria-hidden="true">+</span> Nouvelle conversation
       <span class="kbd" aria-hidden="true"><kbd>Ctrl</kbd><kbd>N</kbd></span></button>
-    <label class="search-box"><span aria-hidden="true">⌕</span>
+    <label class="search-box"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>
       <input id="conv-search" type="search" placeholder="Rechercher…" aria-label="Rechercher une conversation"></label>
     <nav id="conv-list" aria-label="Liste des conversations"></nav>
     <div class="side-foot">
-      <div id="session-usage" class="usage" title="Usage de la session">Session : 0 tokens · 0,0000 $</div>
       <button id="btn-settings" class="key-card">
-        <span class="key-ico" aria-hidden="true">⚿</span>
+        <span class="key-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4.5"/><path d="m11.2 11.8 8.3-8.3M16 7l3 3M13.5 9.5l2.5 2.5"/></svg></span>
         <span class="key-txt"><strong>Clé API</strong><small>Gérer mes accès · Inferway</small></span>
-        <span class="gear" aria-hidden="true">⚙</span>
+        <span class="gear" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span>
       </button>
-      <div class="profile">
+      <div class="profile" id="profile" title="Session : 0 tokens · 0,0000 $">
         <span class="avatar-user" aria-hidden="true">D</span>
         <span class="profile-txt"><strong>Dark</strong><small>Quota gratuit</small></span>
-        <span class="chev" aria-hidden="true">⌃⌄</span>
+        <span class="chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg></span>
       </div>
-      <p class="privacy">Ta clé reste dans ce navigateur et n'est envoyée qu'à api.inferway.ai.</p>
     </div>
   </aside>
   <div id="scrim" hidden></div>
@@ -48,9 +46,8 @@
       <button id="btn-open-sidebar" class="icon-btn only-mobile" aria-label="Ouvrir le menu">☰</button>
       <span id="conv-title-top" class="conv-title-top"></span>
       <div class="top-actions">
-        <button id="btn-export" class="icon-btn round" title="Exporter la conversation en Markdown" aria-label="Exporter">⤓</button>
         <button id="btn-conv-settings" class="icon-btn round" title="Prompt système et paramètres de cette conversation" aria-label="Paramètres de la conversation">···</button>
-        <button id="btn-toggle-side" class="icon-btn round" title="Afficher ou masquer le chat latéral" aria-label="Chat latéral">◧</button>
+        <button id="btn-toggle-side" class="icon-btn round" title="Afficher ou masquer le chat latéral" aria-label="Chat latéral"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg></button>
       </div>
     </header>
 
@@ -68,7 +65,7 @@
           <button id="btn-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image">+</button>
           <input id="file-input" type="file" accept="image/*" hidden>
           <button id="access-badge" class="access-badge" title="Clé API Inferway : gérer mes accès">
-            <span aria-hidden="true">⛨</span> Accès complet</button>
+            <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 5.6v5.2c0 4.6 3 8 7 10.2 4-2.2 7-5.6 7-10.2V5.6Z"/><path d="m9.2 11.8 2 2 3.6-4"/></svg></span><span class="access-txt">Accès complet</span></button>
           <span class="bar-sep" aria-hidden="true"></span>
           <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
             <span id="model-btn-name">qwen/qwen4-35b-a3b-uncensored</span>
@@ -82,7 +79,7 @@
               <option value="medium">Moyen</option>
               <option value="high" selected>Élevé</option>
             </select><span aria-hidden="true">▾</span></label>
-          <button id="btn-mic" class="bar-btn" title="Dictée vocale" aria-label="Dictée vocale">🎙</button>
+          <button id="btn-mic" class="bar-btn" title="Dictée vocale" aria-label="Dictée vocale"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
           <button id="btn-stop" class="send-btn stop" hidden aria-label="Arrêter la génération">■</button>
           <button id="btn-send" class="send-btn" aria-label="Envoyer">↑</button>
         </div>
@@ -100,12 +97,15 @@
       <h2>Chat latéral</h2>
       <button id="btn-close-side" class="icon-btn only-mobile" aria-label="Fermer le chat latéral">✕</button>
     </div>
-    <p class="side-panel-sub">Les réponses proviennent de cette conversation et de son contexte, sans polluer l'historique principal.</p>
+    <p class="side-panel-sub">Les réponses proviennent de cette conversation et de ses fichiers de projet.</p>
     <div id="side-messages" aria-live="polite"></div>
     <div id="side-error" hidden></div>
+    <div id="side-attach-preview" hidden></div>
     <div id="side-composer">
       <textarea id="side-input" rows="1" placeholder="Pose une question" aria-label="Question latérale"></textarea>
       <div class="composer-bar">
+        <button id="side-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image au chat latéral">+</button>
+        <input id="side-file-input" type="file" accept="image/*" hidden>
         <button id="side-model-btn" class="model-btn small" aria-haspopup="dialog" title="Modèle du chat latéral">
           <span id="side-model-name">qwen/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
         </button>
@@ -116,7 +116,7 @@
             <option value="high">Élevé</option>
             <option value="ultra" selected>Ultra</option>
           </select><span aria-hidden="true">▾</span></label>
-        <button id="side-mic" class="bar-btn" title="Dictée vocale" aria-label="Dictée vocale latérale">🎙</button>
+        <button id="side-mic" class="bar-btn" title="Dictée vocale" aria-label="Dictée vocale latérale"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
         <button id="side-stop" class="send-btn stop small" hidden aria-label="Arrêter la réponse latérale">■</button>
         <button id="side-send" class="send-btn small" aria-label="Envoyer la question latérale">↑</button>
       </div>
@@ -129,7 +129,7 @@
   <div class="modal-card wide">
     <div class="modal-head"><h2>Choisir un modèle IA</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
     <p id="model-source" class="muted"></p>
-    <label class="search-box"><span aria-hidden="true">⌕</span><input id="model-search" type="search" placeholder="Rechercher un modèle…" aria-label="Rechercher un modèle"></label>
+    <label class="search-box"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span><input id="model-search" type="search" placeholder="Rechercher un modèle…" aria-label="Rechercher un modèle"></label>
     <div class="filters" role="group" aria-label="Filtres">
       <button class="chip active" data-filter="all">Tous</button>
       <button class="chip" data-filter="free">Gratuits (quota)</button>
@@ -186,7 +186,8 @@
         <option value="medium">Moyen (medium)</option><option value="high">Élevé (high)</option>
       </select>
     </label>
-    <div class="row"><button id="btn-save-conv" class="btn-primary">Enregistrer</button></div>
+    <div class="row"><button id="btn-save-conv" class="btn-primary">Enregistrer</button>
+      <button id="btn-export" class="btn-ghost">Exporter en Markdown</button></div>
   </div>
 </div>
 
