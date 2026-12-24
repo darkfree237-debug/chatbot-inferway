@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Chatbot Inferway — tous les modèles IA</title>
+<meta name="description" content="Chatbot utilisant l'API Inferway : sélection entre tous les modèles IA disponibles avec ta propre clé API.">
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%236d5cff'/%3E%3Ccircle cx='50' cy='50' r='18' fill='%23fff'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" aria-label="Conversations">
+    <div class="side-head">
+      <div class="brand"><span class="orb" aria-hidden="true"></span><div><strong>Inferway</strong><small>Chatbot multi-modèles</small></div></div>
+      <button id="btn-close-sidebar" class="icon-btn only-mobile" aria-label="Fermer le menu">✕</button>
+    </div>
+    <button id="btn-new" class="btn-primary">＋ Nouvelle conversation</button>
+    <label class="search-box"><span aria-hidden="true">⌕</span><input id="conv-search" type="search" placeholder="Rechercher une conversation…" aria-label="Rechercher une conversation"></label>
+    <nav id="conv-list" aria-label="Liste des conversations"></nav>
+    <div class="side-foot">
+      <div id="session-usage" class="usage" title="Usage de la session">Session : 0 tokens · 0,0000 $</div>
+      <button id="btn-settings" class="btn-ghost">⚙ Clé API &amp; réglages</button>
+      <p class="privacy">Ta clé reste dans ce navigateur et n'est envoyée qu'à api.inferway.ai.</p>
+    </div>
+  </aside>
+  <div id="scrim" hidden></div>
+
+  <main id="main">
+    <header id="topbar">
+      <button id="btn-open-sidebar" class="icon-btn only-mobile" aria-label="Ouvrir le menu">☰</button>
+      <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
+        <span id="model-btn-name">qwen/qwen4-35b-a3b-uncensored</span>
+        <span id="model-btn-badge" class="badge free">gratuit · quota</span>
+        <span aria-hidden="true">▾</span>
+      </button>
+      <div class="top-actions">
+        <button id="btn-export" class="btn-ghost small" title="Exporter la conversation en Markdown">Exporter</button>
+        <button id="btn-conv-settings" class="btn-ghost small" title="Prompt système et paramètres de cette conversation">Paramètres</button>
+      </div>
+    </header>
+
+    <section id="chat-scroll" aria-live="polite">
+      <div id="welcome"></div>
+      <div id="messages"></div>
+      <div id="error-banner" hidden></div>
+    </section>
+
+    <footer id="composer-wrap">
+      <div id="attach-preview" hidden></div>
+      <div id="composer">
+        <button id="btn-attach" class="icon-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image">🖼</button>
+        <input id="file-input" type="file" accept="image/*" hidden>
+        <textarea id="input" rows="1" placeholder="Écris ton message…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)" aria-label="Ton message"></textarea>
+        <button id="btn-stop" class="btn-danger" hidden>■ Arrêter</button>
+        <button id="btn-send" class="btn-primary send" aria-label="Envoyer">Envoyer ↑</button>
+      </div>
+      <p class="hint">Les réponses viennent du modèle sélectionné via l'API Inferway. Vérifie les informations importantes.</p>
+    </footer>
+  </main>
+</div>
+
+<!-- Sélecteur de modèles -->
+<div id="model-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Choisir un modèle IA">
+  <div class="modal-card wide">
+    <div class="modal-head"><h2>Choisir un modèle IA</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <p id="model-source" class="muted"></p>
+    <label class="search-box"><span aria-hidden="true">⌕</span><input id="model-search" type="search" placeholder="Rechercher un modèle…" aria-label="Rechercher un modèle"></label>
+    <div class="filters" role="group" aria-label="Filtres">
+      <button class="chip active" data-filter="all">Tous</button>
+      <button class="chip" data-filter="free">Gratuits (quota)</button>
+      <button class="chip" data-filter="vision">Vision</button>
+      <button class="chip" data-filter="reasoning">Raisonnement</button>
+      <select id="family-filter" aria-label="Filtrer par famille"><option value="">Toutes les familles</option></select>
+      <button id="btn-refresh-models" class="chip" title="Recharger depuis GET /v1/models">↻ Actualiser</button>
+    </div>
+    <div id="model-list"></div>
+  </div>
+</div>
+
+<!-- Réglages clé API -->
+<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clé API et réglages">
+  <div class="modal-card">
+    <div class="modal-head"><h2>Clé API Inferway</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <p class="muted">Colle ta clé depuis la console Inferway, page « API keys » :
+      <a href="https://inferway.ai/console/keys" target="_blank" rel="noopener noreferrer">inferway.ai/console/keys</a>.
+      Elle est stockée uniquement dans ce navigateur (localStorage), envoyée uniquement à
+      <code>api.inferway.ai</code>, jamais à ce serveur, jamais affichée en clair après saisie.
+      Pense à la ressaisir sur chaque appareil.</p>
+    <label class="field"><span>Clé API</span>
+      <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-… (colle ta clé ici)">
+    </label>
+    <p id="key-status" class="muted"></p>
+    <div class="row">
+      <button id="btn-save-key" class="btn-primary">Enregistrer</button>
+      <button id="btn-test-key" class="btn-ghost">Tester la clé</button>
+      <button id="btn-delete-key" class="btn-danger-ghost">Supprimer la clé</button>
+    </div>
+    <hr>
+    <p class="muted">Compte gratuit : quota de 1,5 M tokens/jour sur
+      <code>qwen/qwen4-35b-a3b</code> et <code>qwen/qwen4-35b-a3b-uncensored</code>.
+      Les autres modèles demandent un solde sur ton portefeuille Inferway.</p>
+  </div>
+</div>
+
+<!-- Paramètres de conversation -->
+<div id="conv-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Paramètres de la conversation">
+  <div class="modal-card">
+    <div class="modal-head"><h2>Paramètres de la conversation</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <label class="field"><span>Prompt système</span>
+      <textarea id="sys-prompt" rows="4" placeholder="Ex. Tu es un assistant expert, réponds en français, de façon concise et précise."></textarea>
+    </label>
+    <label class="field"><span>Température <output id="temp-out">0,7</output></span>
+      <input id="temp" type="range" min="0" max="2" step="0.1" value="0.7">
+    </label>
+    <label class="field"><span>Max tokens de réponse (vide = défaut du modèle)</span>
+      <input id="max-tokens" type="number" min="1" max="200000" step="1" placeholder="Défaut">
+    </label>
+    <label class="field"><span>Effort de raisonnement (modèles de raisonnement)</span>
+      <select id="reasoning-effort">
+        <option value="">Défaut</option><option value="low">Faible (low)</option>
+        <option value="medium">Moyen (medium)</option><option value="high">Élevé (high)</option>
+      </select>
+    </label>
+    <div class="row"><button id="btn-save-conv" class="btn-primary">Enregistrer</button></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
