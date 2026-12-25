@@ -52,9 +52,13 @@ function startMockUpstream(captured) {
           return;
         }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const includeUsage = payload.model !== 'no-usage-model' &&
+          payload.stream_options && payload.stream_options.include_usage === true;
         res.end(
           'data: {"choices":[{"delta":{"content":"Bonjour "}}]}\n\n' +
-          'data: {"choices":[{"delta":{"content":"invité"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n' +
+          'data: {"choices":[{"delta":{"content":"invité"}}]' +
+          (includeUsage ? ',"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}' : '') +
+          '}\n\n' +
           'data: [DONE]\n\n');
         return;
       }
@@ -182,7 +186,7 @@ test('mode invité + dashboard admin, amont mocké', async () => {
     assert.match(r.text, /Code d’accès invité/);
     r = await request(app, null, '/admin');
     assert.equal(r.status, 200);
-    assert.match(r.text, /Administration de l’accès invité/);
+    assert.match(r.text, /Administration des invités, quotas et limites/);
 
     // Proxy propriétaire toujours présent et fermé sans clé.
     r = await request(app, null, '/api/proxy/chat', {
@@ -758,13 +762,13 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
   }
 });
 
-test('v11 interface : copie exacte, quota invité, barre repliable', () => {
+test('v12 interface : copie exacte, quota temps réel, barre repliable, dashboard stable', () => {
   const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
   const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  assert.match(index, /v11-invites-quota/);
-  assert.match(index, /\/app\.js\?v=11/);
+  assert.match(index, /v12-quota-temps-reel/);
+  assert.match(index, /\/app\.js\?v=12/);
   assert.match(index, /id="guest-quota"/);
   assert.match(index, /body\.sidebar-collapsed #sidebar/);
   assert.match(appJs, /data-copy-source/);
@@ -776,11 +780,259 @@ test('v11 interface : copie exacte, quota invité, barre repliable', () => {
   assert.match(appJs, /renderGuestQuota/);
   assert.ok(!appJs.includes("code ? code.textContent : ''"),
     'ancien bouton Copier basé sur le texte rendu encore présent');
-  assert.match(adminHtml, /v11-invites-quota/);
+  assert.match(adminHtml, /v12-quota-temps-reel/);
   assert.match(adminHtml, /id="create-guest-form"/);
   assert.match(adminHtml, /id="invitation-code-panel"/);
   assert.match(adminHtml, /id="set-shared-code-enabled"/);
   assert.match(adminJs, /\/api\/admin\/guests/);
   assert.match(adminJs, /regenerate-code/);
   assert.match(adminJs, /tokensRemaining/);
+  assert.match(index, /id="guest-quota-top"/);
+  assert.match(appJs, /new EventSource\('\/api\/guest\/events'\)/);
+  assert.match(appJs, /guestEventRetryDelay/);
+  assert.match(adminHtml, /id="guest-search"/);
+  assert.match(adminHtml, /data-filter="revoked"/);
+  assert.match(adminHtml, /id="confirm-modal"/);
+  assert.match(adminHtml, /@keyframes card-in/);
+  assert.match(adminJs, /guestCards/);
+  assert.match(adminJs, /data-action="restore"|action === 'restore'/);
+  assert.match(adminJs, /action === 'delete'/);
+  assert.match(adminJs, /guestAction\(guest, 'rename'/);
+  assert.match(adminJs, /reset-tokens/);
+  assert.ok(!adminJs.includes('list.innerHTML = stats.guests.map'),
+    'ancien rendu dashboard qui reconstruisait toute la liste encore présent');
+});
+
+async function readSseUntil(response, needle, timeoutMs) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  const deadline = Date.now() + (timeoutMs || 5000);
+  try {
+    while (!text.includes(needle) && Date.now() < deadline) {
+      const result = await Promise.race([
+        reader.read(),
+        new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 250)),
+      ]);
+      if (result.timeout) continue;
+      if (result.done) break;
+      text += decoder.decode(result.value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  ALL_RESPONSE_TEXT.push(text);
+  return text;
+}
+
+test('v12 quota 100000 décompté, temps réel, gestion complète et réparation', async () => {
+  const captured = [];
+  const mock = await startMockUpstream(captured);
+  const mockPort = mock.address().port;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-v12-test-'));
+  const now = Date.now();
+  // Données v11 corrompues : invité nommé avec quota 0. La migration v12
+  // doit le réparer au défaut dashboard sans écraser un quota positif.
+  fs.writeFileSync(path.join(dataDir, 'cartel-admin.json'), JSON.stringify({
+    version: 2,
+    settings: {},
+    guestCodeHash: null,
+    guests: [{
+      id: 'legacy123456', kind: 'named', name: 'Legacy', tokenQuota: 0,
+      tokensUsed: 7, codeHash: null, codeStatus: 'pending',
+      createdAt: now, lastSeenAt: now, expiresAt: null,
+      usage: { date: '2026-01-01', count: 0 }, totalMessages: 2,
+    }],
+    usage: { date: '2026-01-01', count: 0 },
+  }));
+  const env = {
+    CARTEL_DATA_DIR: dataDir,
+    CARTEL_TEST_MODE: '1',
+    CARTEL_TEST_UPSTREAM_URL: 'http://127.0.0.1:' + mockPort + '/v1',
+    CARTEL_ADMIN_PASSWORD: FAKE.adminPassword,
+    CARTEL_SESSION_SECRET: FAKE.sessionSecret,
+    CARTEL_GUEST_CODE: FAKE.guestCode,
+    CARTEL_STANDARD_API_KEY: FAKE.standardKey,
+  };
+  const app = await startApp(env);
+  const admin = makeClient();
+  const guest = makeClient();
+  const guestAgain = makeClient();
+  const pending = makeClient();
+  try {
+    let r = await request(app, admin, '/api/admin/login', {
+      method: 'POST', body: { password: FAKE.adminPassword },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, admin, '/api/admin/stats');
+    let legacy = r.json.guests.find((g) => g.id === 'legacy123456');
+    assert.equal(legacy.tokenQuota, 100000);
+    assert.equal(legacy.tokensUsed, 7);
+    assert.equal(legacy.tokensRemaining, 99993);
+    assert.ok(legacy.quotaRepairedAt > 0);
+    r = await request(app, admin, '/api/admin/guests/legacy123456/delete', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.ok(!r.json.guests.some((g) => g.id === 'legacy123456'));
+
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: 'Quota Live', tokenQuota: 100000 },
+    });
+    assert.equal(r.status, 201, r.text);
+    const guestId = r.json.guest.id;
+    const code = r.json.invitationCode;
+    assert.equal(r.json.guest.tokenQuota, 100000);
+    assert.equal(r.json.guest.tokensUsed, 0);
+    assert.equal(r.json.guest.tokensRemaining, 100000);
+
+    r = await request(app, guest, '/api/guest/login', {
+      method: 'POST', body: { code },
+    });
+    assert.equal(r.status, 200, r.text);
+
+    // SSE invité ouvert avant modification admin : le nouveau quota doit
+    // arriver en direct, sans heartbeat ni rechargement.
+    const guestEvents = await fetch(app.base + '/api/guest/events', {
+      headers: { Cookie: [...guest.cookies.entries()].map(([k, v]) => k + '=' + v).join('; ') },
+    });
+    assert.equal(guestEvents.status, 200);
+    const quotaEventPromise = readSseUntil(guestEvents, '"tokenQuota":90000');
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/quota', {
+      method: 'POST', body: { tokenQuota: 90000 },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.match(await quotaEventPromise, /event: guest/);
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/quota', {
+      method: 'POST', body: { tokenQuota: 100000 },
+    });
+    assert.equal(r.status, 200, r.text);
+
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: {
+        access: 'standard',
+        model: 'qwen/qwen4-35b-a3b-uncensored',
+        messages: [{ role: 'user', content: 'salut' }],
+        stream: true,
+      },
+    });
+    assert.equal(r.status, 200, r.text);
+    const chatCall = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
+    assert.deepEqual(chatCall.body.stream_options, { include_usage: true });
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.tokenQuota, 100000);
+    assert.equal(r.json.guest.tokensUsed, 5);
+    assert.equal(r.json.guest.tokensRemaining, 99995);
+    assert.equal(r.json.guest.tokensToday, 5);
+    r = await request(app, admin, '/api/admin/stats');
+    assert.equal(r.json.tokensToday, 5);
+    assert.equal(r.json.totalTokensRemaining, 99995);
+
+    // Amont muet sur l'usage : estimation de secours comptabilisée à part,
+    // jamais un compteur bloqué à 0.
+    r = await request(app, admin, '/api/admin/settings', {
+      method: 'PUT',
+      body: { allowedModels: ['qwen/qwen4-35b-a3b-uncensored', 'no-usage-model'] },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: {
+        access: 'standard', model: 'no-usage-model',
+        messages: [{ role: 'user', content: 'réponds sans usage' }], stream: true,
+      },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, guest, '/api/guest/me');
+    assert.ok(r.json.guest.tokensUsed > 5);
+    assert.ok(r.json.guest.estimatedTokensUsed > 0);
+    assert.ok(r.json.guest.tokensRemaining < 99995);
+
+    // Gestion complète : renommer, réinitialiser, déconnecter, nouveau
+    // code, révoquer, rétablir avec nouveau code, supprimer.
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/rename', {
+      method: 'POST', body: { name: 'Quota Renommé' },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guests.find((g) => g.id === guestId).name, 'Quota Renommé');
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/reset-tokens', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guests.find((g) => g.id === guestId).tokensUsed, 0);
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/disconnect', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.authenticated, false);
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/regenerate-code', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    const secondCode = r.json.invitationCode;
+    r = await request(app, guest, '/api/guest/login', {
+      method: 'POST', body: { code: secondCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/revoke', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guests.find((g) => g.id === guestId).codeStatus, 'revoked');
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.authenticated, false);
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/restore', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.codeStatus, 'pending');
+    assert.equal(r.json.guest.tokenQuota, 100000);
+    assert.ok(r.json.invitationCode);
+    assert.notEqual(r.json.invitationCode, secondCode);
+    const restoredCode = r.json.invitationCode;
+    r = await request(app, guestAgain, '/api/guest/login', {
+      method: 'POST', body: { code: secondCode },
+    });
+    assert.equal(r.status, 401);
+    r = await request(app, guestAgain, '/api/guest/login', {
+      method: 'POST', body: { code: restoredCode },
+    });
+    assert.equal(r.status, 200, r.text);
+
+    // Rétablissement d'un code encore en attente : même code réactivé.
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: 'Pending Restore', tokenQuota: 5000 },
+    });
+    assert.equal(r.status, 201, r.text);
+    const pendingId = r.json.guest.id;
+    const pendingCode = r.json.invitationCode;
+    await request(app, admin, '/api/admin/guests/' + pendingId + '/revoke', {
+      method: 'POST', body: {},
+    });
+    r = await request(app, admin, '/api/admin/guests/' + pendingId + '/restore', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.invitationCode, null);
+    assert.equal(r.json.guest.codeStatus, 'pending');
+    r = await request(app, pending, '/api/guest/login', {
+      method: 'POST', body: { code: pendingCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.tokensRemaining, 5000);
+
+    r = await request(app, admin, '/api/admin/guests/' + pendingId + '/delete', {
+      method: 'POST', body: {},
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.ok(!r.json.guests.some((g) => g.id === pendingId));
+    r = await request(app, pending, '/api/guest/me');
+    assert.equal(r.json.authenticated, false);
+  } finally {
+    await stopApp(app);
+    await new Promise((resolve) => mock.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
