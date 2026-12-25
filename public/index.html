@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v12-quota-temps-reel">
+<meta name="cartel-ai-version" content="v13-blindage">
 <title>Cartel AI — chat multi-modèles</title>
 <meta name="description" content="Cartel AI : chat multi-modèles, deux accès configurables, modèles chargés avec tes propres clés API.">
 <style>
@@ -20,7 +20,7 @@ svg{width:20px;height:20px;flex:0 0 auto}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .code-line{display:flex}.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px}
 </style>
-<!-- Cartel AI v12 — quota tokens temps réel, copie de code fidèle, barre latérale repliable, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
+<!-- Cartel AI v13 — CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
      impossible à désynchroniser par le cache ou un déploiement partiel. -->
 <style>
 /* Cartel AI — reproduction fidèle de la référence approuvée (image-900cbaab)
@@ -581,7 +581,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
               <option value="pro">Pro</option>
             </select><span aria-hidden="true">▾</span></label>
           <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
-            <span id="model-btn-name">qwen/qwen4-35b-a3b-uncensored</span>
+            <span id="model-btn-name">cartel/qwen4-35b-a3b-uncensored</span>
             <span class="dot-sep" aria-hidden="true">·</span>
             <span id="model-btn-badge" class="model-badge free">gratuit</span>
             <span aria-hidden="true">▾</span>
@@ -625,7 +625,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
             <option value="pro">Pro</option>
           </select><span aria-hidden="true">▾</span></label>
         <button id="side-model-btn" class="model-btn small" aria-haspopup="dialog" title="Modèle du chat latéral">
-          <span id="side-model-name">qwen/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
+          <span id="side-model-name">cartel/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
         </button>
         <label class="effort-wrap"><span class="sr-only">Effort du chat latéral</span>
           <select id="side-effort" aria-label="Effort du chat latéral">
@@ -669,17 +669,16 @@ body.guest-mode #guest-quota-top{display:inline-flex}
   <div class="modal-card">
     <div class="modal-head"><h2>Clés API</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
     <p class="muted">Une clé par accès, stockée uniquement dans ce navigateur
-      (localStorage), jamais affichée en clair après saisie. Cartel Standard est
-      appelé directement depuis ton navigateur. Cartel Pro passe par le serveur
-      de cette app, qui transmet ta clé au service sans la stocker ni la
-      journaliser. Pense à les ressaisir sur chaque appareil.</p>
+      (localStorage), jamais affichée en clair après saisie. Les deux accès
+      passent par le serveur de cette app, qui transmet ta clé sans la stocker
+      ni la journaliser. Pense à les ressaisir sur chaque appareil.</p>
     <section class="key-section" aria-label="Clé API Cartel Standard">
       <h3>Cartel Standard</h3>
-      <p class="muted">Première clé d’accès configurée dans Cartel AI. Quota gratuit de 1,5 M
-        tokens/jour sur <code>qwen/qwen4-35b-a3b</code> et
-        <code>qwen/qwen4-35b-a3b-uncensored</code> ; les autres modèles demandent un solde.</p>
+      <p class="muted">Première clé d’accès configurée dans Cartel AI. Les modèles
+        marqués gratuits dans le sélecteur ne demandent pas de solde ; les
+        autres sont facturés selon ton compte.</p>
       <label class="field"><span>Clé API Cartel Standard</span>
-        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="sk-… (colle ta clé ici)">
+        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Colle ta clé ici">
       </label>
       <p id="key-status" class="muted"></p>
       <div class="row">
@@ -692,10 +691,10 @@ body.guest-mode #guest-quota-top{display:inline-flex}
     <section class="key-section" aria-label="Clé API Cartel Pro">
       <h3>Cartel Pro</h3>
       <p class="muted">Seconde clé d’accès configurée dans Cartel AI. Les modèles affichés sont
-        uniquement ceux retournés par le service avec ta clé ; prix et contexte
-        seulement s’ils sont fournis.</p>
+        uniquement ceux accessibles avec ta clé ; prix et contexte seulement
+        s’ils sont connus.</p>
       <label class="field"><span>Clé API Cartel Pro</span>
-        <input id="pro-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="mgw_… (colle ta clé ici)">
+        <input id="pro-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Colle ta clé ici">
       </label>
       <p id="pro-key-status" class="muted"></p>
       <div class="row">
@@ -746,6 +745,6 @@ body.guest-mode #guest-quota-top{display:inline-flex}
   </form>
 </div>
 
-<script src="/app.js?v=12"></script>
+<script src="/app.js?v=13"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 'use strict';
-/* Cartel AI — dashboard admin v12.
+/* Cartel AI — dashboard admin v13.
    Rendu stable : les cartes utilisateurs sont créées une fois puis mises
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.

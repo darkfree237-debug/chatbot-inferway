@@ -1,76 +1,68 @@
 'use strict';
 /* Cartel AI — logique navigateur, zéro dépendance, deux accès neutres.
-   Chaque clé reste dans localStorage, séparée par accès. Cartel Standard
-   est appelé directement depuis le navigateur. Cartel Pro n'autorise pas
-   les appels navigateur : il passe par le proxy même origine de cette app
-   (/api/proxy/*), qui transmet la clé au service sans la stocker ni la
-   journaliser. Aucun catalogue inventé : modèles lus en direct avec la clé. */
+   Chaque clé reste dans localStorage, séparée par accès. Le navigateur ne
+   parle qu'à cette origine : modèles et chat passent par le serveur de
+   l'app, qui transmet la clé sans la stocker ni la journaliser. Les
+   identifiants de modèles affichés sont les identifiants publics neutres
+   servis par le serveur. */
 const GUEST_MODE = window.location.pathname === '/invite' || window.location.pathname === '/invite/';
 const LS_CONVS = GUEST_MODE ? 'cartel_ai_guest_conversations_v1' : 'cartel_ai_conversations_v1';
 const LS_ACTIVE = GUEST_MODE ? 'cartel_ai_guest_active_conversation' : 'cartel_ai_active_conversation';
 const LS_PROVIDER = GUEST_MODE ? 'cartel_ai_guest_provider' : 'cartel_ai_provider';
-const FREE_MODELS = ['qwen/qwen4-35b-a3b', 'qwen/qwen4-35b-a3b-uncensored'];
 const PROVIDERS = {
-  standard: { id: 'standard', label: 'Cartel Standard', base: 'https://api.inferway.ai/v1',
-    host: 'api.inferway.ai', lsKey: 'cartel_standard_api_key',
-    defaultModel: 'qwen/qwen4-35b-a3b-uncensored' },
-  pro: { id: 'pro', label: 'Cartel Pro', proxy: true,
-    host: 'api.rev9.top', lsKey: 'cartel_pro_api_key', defaultModel: '' },
-};
-/* Anciens identifiants locaux : reconstruits depuis les hôtes techniques
-   uniquement pour migrer sans perte clés, conversations et préférence. */
-const LEGACY_PROVIDER_IDS = {
-  [PROVIDERS.standard.host.split('.')[1]]: 'standard',
-  [PROVIDERS.pro.host.split('.')[1]]: 'pro',
+  standard: { id: 'standard', label: 'Cartel Standard',
+    lsKey: 'cartel_standard_api_key', defaultModel: 'cartel/qwen4-35b-a3b-uncensored' },
+  pro: { id: 'pro', label: 'Cartel Pro',
+    lsKey: 'cartel_pro_api_key', defaultModel: '' },
 };
 function normalizeProviderId(id) {
-  return PROVIDERS[id] ? id : (LEGACY_PROVIDER_IDS[id] || 'standard');
+  return PROVIDERS[id] ? id : 'standard';
 }
-function migrateLegacyStorage() {
-  try {
-    const standardLegacy = PROVIDERS.standard.host.split('.')[1];
-    const proLegacy = PROVIDERS.pro.host.split('.')[1];
-    const pairs = [
-      [standardLegacy + '_conversations_v1', LS_CONVS],
-      [standardLegacy + '_active_conversation', LS_ACTIVE],
-      [standardLegacy + '_api_key', PROVIDERS.standard.lsKey],
-      [proLegacy + '_api_key', PROVIDERS.pro.lsKey],
-    ];
-    for (const [oldKey, newKey] of pairs) {
-      const oldValue = localStorage.getItem(oldKey);
-      if (oldValue == null) continue;
-      if (localStorage.getItem(newKey) == null) localStorage.setItem(newKey, oldValue);
-      localStorage.removeItem(oldKey);
-    }
-    const savedProvider = localStorage.getItem(LS_PROVIDER);
-    if (savedProvider && !PROVIDERS[savedProvider])
-      localStorage.setItem(LS_PROVIDER, normalizeProviderId(savedProvider));
-  } catch { /* stockage indisponible : l’app reste utilisable en mémoire */ }
+/* Migration des conversations existantes vers les identifiants publics
+   neutres : transformation générique du dernier segment, sans aucun
+   catalogue ni nom de service dans ce fichier. Les clés locales actuelles
+   (déjà neutres) et les conversations sont conservées telles quelles. */
+function publicModelId(id) {
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('cartel/')) return raw;
+  const tail = raw.split('/').filter(Boolean).pop() || 'modele';
+  const slug = tail.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 80);
+  return 'cartel/' + (slug || 'modele');
 }
-if (!GUEST_MODE) migrateLegacyStorage();
-/* Neutralise toute marque de service dans les libellés générés, les
-   identifiants de modèles affichés et les détails d’erreur renvoyés. */
-function publicText(value) {
-  let out = String(value == null ? '' : value);
-  for (const info of Object.values(PROVIDERS)) {
-    const brand = info.host.split('.')[1];
-    out = out.replace(new RegExp('https?://' + info.host.replace(/\./g, '\\.') + '[^\\s)]*', 'gi'), info.label);
-    out = out.replace(new RegExp('\\b' + brand + '\\b', 'gi'), info.label);
+function migrateNotice(content) {
+  const text = String(content || '');
+  if (!text.includes('Changement de modèle') && !text.includes('Changement d’accès')) {
+    return text.replace(/https?:\/\/[^\s)]+/gi, 'Cartel AI');
   }
-  return out;
+  const modelIn = (segment) => {
+    const tokens = String(segment || '').split(/\s+/).filter(Boolean);
+    const token = [...tokens].reverse().find((t) =>
+      /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(t) && /[/.-]/.test(t) &&
+      !/^(changement|de|modèle|d’accès)$/i.test(t));
+    return token ? publicModelId(token) : '';
+  };
+  const parts = text.split('→');
+  if (parts.length >= 2) {
+    const before = modelIn(parts[0]);
+    const after = modelIn(parts[1]);
+    if (before && after) return 'Changement de modèle  ' + before + '  →  ' + after;
+    if (after) return 'Changement de modèle  →  ' + after;
+  }
+  const only = modelIn(text);
+  return only ? 'Changement de modèle  →  ' + only : 'Changement d’accès';
 }
-function displayModelId(id) { return publicText(id || ''); }
+function displayModelId(id) { return publicModelId(id || ''); }
 function providerInfo(id) { return PROVIDERS[normalizeProviderId(id)]; }
-/* Endpoints par accès : direct navigateur pour Standard, proxy même
-   origine pour Pro (le service Pro bloque les appels navigateur). */
+/* Tous les appels passent par le serveur, même origine, pour les deux accès. */
 function modelsRequest(info, key) {
   if (GUEST_MODE) return fetch('/api/guest/models', { credentials: 'same-origin' });
-  if (info.proxy) return fetch('/api/proxy/models', {
+  return fetch('/api/proxy/models', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: '{}',
+    body: JSON.stringify({ access: info.id }),
   });
-  return fetch(info.base + '/models', { headers: { Authorization: 'Bearer ' + key } });
 }
 function chatRequest(info, key, payload, signal) {
   if (GUEST_MODE) return fetch('/api/guest/chat', {
@@ -79,15 +71,10 @@ function chatRequest(info, key, payload, signal) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
   });
-  if (info.proxy) return fetch('/api/proxy/chat', {
+  return fetch('/api/proxy/chat', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload), signal,
-  });
-  return fetch(info.base + '/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload), signal,
+    body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
   });
 }
 function providerOf(conv) { return normalizeProviderId(conv && conv.provider); }
@@ -112,45 +99,22 @@ function fmtCtx(v) {
   if (n >= 1e3) return Math.round(n / 1e3) + 'K';
   return String(n);
 }
-/* Normalisation défensive : seuls les champs réellement présents sont
-   utilisés. Prix Cartel Pro uniquement s'ils sont explicitement par million
-   de tokens ; sinon aucun prix ni coût n'est inventé. Pour Cartel Standard,
-   le catalogue vérifié complète les champs absents de la réponse live. */
+/* Les modèles arrivent déjà normalisés et neutres depuis le serveur :
+   identifiant public, libellé, famille, contexte, capacités et prix
+   seulement s'ils sont réellement connus côté serveur. */
 function normalizeModel(m, provider) {
   if (!m || typeof m !== 'object' || !m.id) return null;
-  const id = String(m.id);
-  const known = provider === 'standard'
-    ? FALLBACK_MODELS.find((f) => f.id === id) : null;
-  const pricing = (m.pricing && typeof m.pricing === 'object') ? m.pricing : {};
-  const priceIn = pickNum(m, ['price_in_per_million', 'input_price_per_million',
-      'prompt_price_per_million', 'priceInPerMillion', 'inputPricePerMillion'])
-    ?? pickNum(pricing, ['input_per_million', 'prompt_per_million', 'in_per_million'])
-    ?? (known ? known.priceIn : null);
-  const priceOut = pickNum(m, ['price_out_per_million', 'output_price_per_million',
-      'completion_price_per_million', 'priceOutPerMillion', 'outputPricePerMillion'])
-    ?? pickNum(pricing, ['output_per_million', 'completion_per_million', 'out_per_million'])
-    ?? (known ? known.priceOut : null);
-  const modalities = Array.isArray(m.input_modalities) ? m.input_modalities
-    : (m.architecture && Array.isArray(m.architecture.input_modalities)
-      ? m.architecture.input_modalities
-      : (Array.isArray(m.modalities) ? m.modalities : null));
-  let vision = known ? known.vision : null;
-  if (m.vision === true || m.supports_vision === true) vision = true;
-  else if (modalities) vision = modalities.some((x) => /image|vision/i.test(String(x)));
-  const caps = Array.isArray(m.capabilities) ? m.capabilities.map(String) : null;
-  let reasoning = known ? known.reasoning : null;
-  if (m.reasoning === true || m.supports_reasoning === true) reasoning = true;
-  else if (caps) reasoning = caps.some((x) => /reason/i.test(x));
-  const ctxRaw = m.context_length ?? m.context_window ?? m.max_context_tokens
-    ?? m.max_context ?? m.ctx ?? m.context;
+  const id = publicModelId(m.id);
   return {
     id,
-    family: publicText((typeof m.owned_by === 'string' && m.owned_by)
-      || (known ? known.family : (id.includes('/') ? id.split('/')[0] : providerInfo(provider).label))),
-    ctx: fmtCtx(ctxRaw) || (known ? known.ctx : ''),
-    vision, reasoning, priceIn, priceOut,
-    free: m.free === true || (priceIn === 0 && priceOut === 0)
-      || (provider === 'standard' && FREE_MODELS.includes(id)),
+    label: typeof m.label === 'string' && m.label ? m.label : id.slice('cartel/'.length),
+    family: typeof m.family === 'string' && m.family ? m.family : providerInfo(provider).label,
+    ctx: typeof m.ctx === 'string' ? m.ctx : '',
+    vision: typeof m.vision === 'boolean' ? m.vision : null,
+    reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : null,
+    priceIn: numOrNull(m.priceIn),
+    priceOut: numOrNull(m.priceOut),
+    free: m.free === true,
   };
 }
 function extractContent(content) {
@@ -159,42 +123,6 @@ function extractContent(content) {
     return content.map((part) => (part && (part.text || part.content)) || '').join('');
   return '';
 }
-
-/* Liste vérifiée le 2026-12-24 pour Cartel Standard (repli hors ligne).
-   prix = USD par million de tokens [entrée, sortie] */
-const FALLBACK_MODELS = [
-  [PROVIDERS.standard.host.split('.')[1] + '/qwen3.8-max', '1M', 1, 1, 2.00, 6.00],
-  ['qwen/qwen4-35b-a3b', '262K', 1, 1, 0.15, 0.60],
-  ['qwen/qwen4-35b-a3b-uncensored', '262K', 1, 0, 0.15, 0.60],
-  ['claude/claude-fable-5', '1M', 1, 1, 10.00, 50.00],
-  ['claude/claude-opus-4.8', '1M', 1, 1, 5.00, 25.00],
-  ['claude/claude-sonnet-5', '1M', 1, 1, 3.00, 15.00],
-  ['claude/claude-opus-4.7', '1M', 1, 1, 5.00, 25.00],
-  ['claude/claude-opus-4.6', '1M', 1, 1, 5.00, 25.00],
-  ['claude/claude-sonnet-4.6', '1M', 1, 1, 3.00, 15.00],
-  ['deepseek/deepseek-v4-pro', '1M', 0, 1, 0.435, 0.87],
-  ['deepseek/deepseek-v4.1-flash', '1M', 1, 1, 0.14, 0.28],
-  ['deepseek/deepseek-v4-flash', '1M', 0, 0, 0.14, 0.28],
-  ['muse/muse-spark-1.1', '1M', 1, 1, 1.25, 4.25],
-  ['minimax/minimax-m3', '1M', 1, 1, 0.30, 1.20],
-  ['minimax/minimax-m2.7', '205K', 0, 1, 0.30, 1.20],
-  ['kimi/kimi-k3', '1M', 1, 1, 3.00, 15.00],
-  ['kimi/kimi-k2.7-code', '262K', 1, 1, 0.95, 4.00],
-  ['openai/gpt-5.6-sol', '1.05M', 1, 1, 5.00, 30.00],
-  ['openai/gpt-5.6-terra', '1.05M', 1, 1, 2.50, 15.00],
-  ['openai/gpt-5.6-luna', '1.05M', 1, 1, 1.00, 6.00],
-  ['openai/gpt-5.5', '1.05M', 1, 1, 5.00, 30.00],
-  ['openai/gpt-5.4', '1.05M', 1, 1, 2.50, 15.00],
-  ['xiaomi/mimo-v2.5-pro', '1M', 0, 0, 0.435, 0.87],
-  ['xiaomi/mimo-v2.5', '1M', 1, 0, 0.14, 0.28],
-  ['z-ai/glm-5.2', '1M', 0, 1, 1.40, 4.40],
-  ['z-ai/glm-5.1', '203K', 0, 1, 1.40, 4.40],
-  ['z-ai/glm-5', '203K', 0, 1, 1.00, 3.20],
-  ['z-ai/glm-4.7', '203K', 0, 1, 0.60, 2.20],
-].map(([id, ctx, vision, reasoning, pin, pout]) => ({
-  id, family: publicText(id.split('/')[0]), ctx, vision: !!vision, reasoning: !!reasoning,
-  priceIn: pin, priceOut: pout, free: FREE_MODELS.includes(id),
-}));
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s)
@@ -224,7 +152,7 @@ async function copyTextExact(text) {
 }
 
 let activeProvider = normalizeProviderId(localStorage.getItem(LS_PROVIDER));
-let modelsByProvider = { standard: FALLBACK_MODELS.slice(), pro: [] };
+let modelsByProvider = { standard: [], pro: [] };
 let liveByProvider = { standard: false, pro: false };
 let errorByProvider = { standard: '', pro: '' };
 let modalProvider = activeProvider;
@@ -244,7 +172,7 @@ let modelFilter = 'all';
 let modelTarget = 'main'; // 'main' | 'side' : quel sélecteur le modal alimente
 let sideStreaming = false;
 let sideAbortCtrl = null;
-let guestSettings = null;
+let guestAuthorizedModels = [];
 let guestHeartbeatTimer = null;
 let guestModelsLive = false;
 let guestEnabledKnown = true;
@@ -292,6 +220,7 @@ function ensureSide(conv){
       effort: 'ultra', messages: [] };
   if (!Array.isArray(conv.side.messages)) conv.side.messages = [];
   conv.side.provider = conv.side.provider ? normalizeProviderId(conv.side.provider) : providerOf(conv);
+  if (conv.side.model) conv.side.model = publicModelId(conv.side.model);
   if (!conv.side.model) conv.side.model = defaultModelFor(conv.side.provider);
   if (!conv.side.effort) conv.side.effort = 'ultra';
   return conv.side;
@@ -301,24 +230,42 @@ function loadConversations() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_CONVS) || '[]');
     if (!Array.isArray(raw)) return [];
+    let migrated = false;
+    const migrateMessage = (m) => {
+      if (!m || typeof m !== 'object') return;
+      if (m.provider) m.provider = normalizeProviderId(m.provider);
+      if (m.model) {
+        const publicId = publicModelId(m.model);
+        if (publicId !== m.model) migrated = true;
+        m.model = publicId;
+      }
+      if (m.role === 'notice') {
+        const clean = migrateNotice(m.content || '');
+        if (clean !== m.content) migrated = true;
+        m.content = clean;
+      }
+    };
     for (const conv of raw) {
       if (!conv || typeof conv !== 'object') continue;
       conv.provider = normalizeProviderId(conv.provider);
-      if (conv.side && typeof conv.side === 'object')
+      if (conv.model) {
+        const publicId = publicModelId(conv.model);
+        if (publicId !== conv.model) migrated = true;
+        conv.model = publicId;
+      }
+      if (conv.side && typeof conv.side === 'object') {
         conv.side.provider = normalizeProviderId(conv.side.provider || conv.provider);
-      if (Array.isArray(conv.messages)) {
-        for (const m of conv.messages) {
-          if (!m || typeof m !== 'object') continue;
-          if (m.provider) m.provider = normalizeProviderId(m.provider);
-          if (m.role === 'notice') m.content = publicText(m.content || '');
+        if (conv.side.model) {
+          const publicId = publicModelId(conv.side.model);
+          if (publicId !== conv.side.model) migrated = true;
+          conv.side.model = publicId;
         }
+        if (Array.isArray(conv.side.messages)) conv.side.messages.forEach(migrateMessage);
       }
-      if (conv.side && Array.isArray(conv.side.messages)) {
-        for (const m of conv.side.messages) {
-          if (m && typeof m === 'object' && m.provider)
-            m.provider = normalizeProviderId(m.provider);
-        }
-      }
+      if (Array.isArray(conv.messages)) conv.messages.forEach(migrateMessage);
+    }
+    if (migrated) {
+      try { localStorage.setItem(LS_CONVS, JSON.stringify(raw)); } catch { /* mémoire seulement */ }
     }
     return raw;
   } catch { return []; }
@@ -332,10 +279,12 @@ function getKey(provider) { return GUEST_MODE ? '' : (localStorage.getItem(provi
 function activeConv() { return conversations.find((c) => c.id === activeId) || null; }
 function modelMeta(id, provider) {
   const prov = provider || activeProvider;
-  return modelsFor(prov).find((m) => m.id === id)
-    || { id: id || '', family: publicText(id && id.includes('/') ? id.split('/')[0] : providerInfo(prov).label),
+  const publicId = publicModelId(id || '');
+  return modelsFor(prov).find((m) => m.id === publicId)
+    || { id: publicId, label: publicId.slice('cartel/'.length),
+      family: providerInfo(prov).label,
       ctx: '', vision: null, reasoning: null, priceIn: null, priceOut: null,
-      free: prov === 'standard' && FREE_MODELS.includes(id) };
+      free: false };
 }
 function isFree(id, provider) { return modelMeta(id, provider).free === true; }
 
@@ -535,7 +484,7 @@ function renderWelcome() {
           ? 'Clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur. Tu peux discuter dès maintenant, et ajouter l’autre accès quand tu veux.'
           : 'Une clé par accès, stockée uniquement dans ce navigateur. Commence par ' + providerInfo(prov).label + '.'}</span>
           ${hasKey ? '' : '<br><button id="hero-key">Ajouter ma clé →</button>'}</div>
-        <div class="card"><b>2 · Accès et modèle</b><span>Cartel Standard : catalogue vérifié et modèles gratuits à quota. Cartel Pro : modèles lus en direct depuis ton compte, aucun catalogue inventé.</span></div>
+        <div class="card"><b>2 · Accès et modèle</b><span>Les modèles des deux accès sont chargés en direct depuis ton compte avec ta clé.</span></div>
         <div class="card"><b>3 · Discute</b><span>Streaming, raisonnement repliable quand le modèle le fournit, code copiable, images si le modèle les accepte, export Markdown.</span></div>
       </div>
     </div>` : '';
@@ -574,7 +523,7 @@ function contentWithReasoning(m, open) {
 }
 function msgHtml(m, idx) {
   if (m.role === 'notice') {
-    return '<div class="notice" role="status"><span class="swap" aria-hidden="true">' + ICO_SWAP + '</span><span>' + esc(publicText(m.content)) + '</span></div>';
+    return '<div class="notice" role="status"><span class="swap" aria-hidden="true">' + ICO_SWAP + '</span><span>' + esc(migrateNotice(m.content)) + '</span></div>';
   }
   if (m.role === 'user') {
     const img = m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe">' : '';
@@ -708,6 +657,17 @@ function applyGuestUi() {
   const settings = $('#settings-modal');
   if (settings) settings.hidden = true;
 }
+function applyGuestPayload(data) {
+  if (!data || typeof data !== 'object') return;
+  if (Array.isArray(data.models)) guestAuthorizedModels = data.models;
+  if (data.guest) renderGuestQuota(data.guest);
+  if (data.available === false && data.authenticated && guestEnabledKnown) {
+    guestEnabledKnown = false;
+    showError('L’accès invité est temporairement coupé par l’administrateur.');
+  } else if (data.available !== false) {
+    guestEnabledKnown = true;
+  }
+}
 function renderGuestQuota(profile) {
   if (!GUEST_MODE) return;
   if (profile) guestProfile = profile;
@@ -729,7 +689,7 @@ function renderGuestQuota(profile) {
     topQuotaValue.textContent = fmtInt(guest.tokensRemaining) + ' tokens';
   }
   const quotaSignature = guest
-    ? [guest.id, guest.name, guest.tokenQuota, guest.tokensUsed, guest.tokensRemaining].join('|') : '';
+    ? [guest.name, guest.tokenQuota, guest.tokensUsed, guest.tokensRemaining].join('|') : '';
   if (quota && quotaSignature && quotaSignature !== lastGuestQuotaSignature &&
       lastGuestQuotaSignature) {
     quota.classList.remove('quota-pulse');
@@ -826,31 +786,25 @@ async function fetchGuestModels() {
     data = await guestJson('/api/guest/models');
   } catch (error) {
     guestModelsLive = false;
-    if (guestSettings && Array.isArray(guestSettings.allowedModels)) {
-      const access = guestSettings.allowedAccess && guestSettings.allowedAccess.pro &&
-        !guestSettings.allowedAccess.standard ? 'pro' : 'standard';
-      modelsByProvider.standard = access === 'standard'
-        ? guestSettings.allowedModels.map((id) => normalizeModel({ id }, 'standard')).filter(Boolean) : [];
-      modelsByProvider.pro = access === 'pro'
-        ? guestSettings.allowedModels.map((id) => normalizeModel({ id }, 'pro')).filter(Boolean) : [];
+    if (guestAuthorizedModels.length) {
+      for (const access of ['standard', 'pro']) {
+        modelsByProvider[access] = guestAuthorizedModels
+          .filter((model) => model && model.access === access)
+          .map((model) => normalizeModel(model, access)).filter(Boolean);
+      }
       ensureGuestModelSelection();
     }
     throw error;
   }
   const accesses = data.accesses || {};
   for (const access of ['standard', 'pro']) {
-    const ids = Array.isArray(accesses[access]) ? accesses[access] : [];
-    modelsByProvider[access] = ids
-      .map((id) => normalizeModel({ id }, access)).filter(Boolean);
+    const models = Array.isArray(accesses[access]) ? accesses[access] : [];
+    modelsByProvider[access] = models
+      .map((model) => normalizeModel(model, access)).filter(Boolean);
     liveByProvider[access] = true;
     errorByProvider[access] = '';
   }
-  if (data.allowedModels || data.allowedAccess) {
-    guestSettings = Object.assign({}, guestSettings || {}, {
-      allowedModels: data.allowedModels || (guestSettings && guestSettings.allowedModels) || [],
-      allowedAccess: data.allowedAccess || (guestSettings && guestSettings.allowedAccess) || {},
-    });
-  }
+  if (Array.isArray(data.data)) guestAuthorizedModels = data.data;
   guestModelsLive = true;
   ensureGuestModelSelection();
   return true;
@@ -869,14 +823,7 @@ function startGuestEvents() {
     guestEventRetryDelay = 1000;
     let data;
     try { data = JSON.parse(event.data); } catch { return; }
-    if (data.settings) guestSettings = data.settings;
-    if (data.guest) renderGuestQuota(data.guest);
-    if (data.enabled === false && guestEnabledKnown) {
-      guestEnabledKnown = false;
-      showError('L’accès invité est temporairement coupé par l’administrateur.');
-    } else if (data.enabled !== false) {
-      guestEnabledKnown = true;
-    }
+    applyGuestPayload(data);
   };
   source.addEventListener('guest', apply);
   const revoked = () => {
@@ -905,14 +852,7 @@ async function guestHeartbeat() {
   if (!GUEST_MODE) return;
   try {
     const data = await guestJson('/api/guest/heartbeat', { method: 'POST', body: '{}' });
-    if (data.settings) guestSettings = data.settings;
-    if (data.guest) renderGuestQuota(data.guest);
-    if (data.enabled === false && guestEnabledKnown) {
-      guestEnabledKnown = false;
-      showError('L’accès invité est temporairement coupé par l’administrateur.');
-    } else if (data.enabled !== false) {
-      guestEnabledKnown = true;
-    }
+    applyGuestPayload(data);
   } catch (error) {
     if (error.status === 401) {
       stopGuestEvents();
@@ -933,9 +873,7 @@ function stopGuestHeartbeat() {
   guestHeartbeatTimer = null;
 }
 async function afterGuestLogin(data) {
-  if (data && data.settings) guestSettings = data.settings;
-  if (data && data.guest) renderGuestQuota(data.guest);
-  guestEnabledKnown = !data || data.enabled !== false;
+  applyGuestPayload(data);
   hideGuestLogin();
   startGuestHeartbeat();
   try {
@@ -950,14 +888,9 @@ async function checkGuestSession() {
   applyGuestUi();
   try {
     const data = await guestJson('/api/guest/me');
-    if (data.settings) guestSettings = data.settings;
-    if (!data.configured) {
-      showGuestLogin('L’accès invité n’est pas encore configuré. Réessaie plus tard.');
-      return;
-    }
     if (!data.authenticated) {
-      showGuestLogin(data.enabled === false
-        ? 'L’accès invité est temporairement coupé.' : '');
+      showGuestLogin(data.available === false
+        ? 'L’accès invité est temporairement indisponible.' : '');
       return;
     }
     await afterGuestLogin(data);
@@ -973,7 +906,7 @@ async function fetchModels(provider) {
   const info = providerInfo(prov);
   const key = getKey(prov);
   if (!key) {
-    if (prov === 'pro') modelsByProvider.pro = [];
+    modelsByProvider[prov] = [];
     liveByProvider[prov] = false; errorByProvider[prov] = '';
     return false;
   }
@@ -1003,7 +936,7 @@ async function fetchModels(provider) {
     throw new Error(errorByProvider[prov]);
   }
   modelsByProvider[prov] = list;
-  liveByProvider[prov] = true;
+  liveByProvider[prov] = !(data && data.source === 'fallback');
   errorByProvider[prov] = '';
   const conv = activeConv();
   if (conv && providerOf(conv) === prov && !conv.model) conv.model = list[0].id;
@@ -1043,11 +976,9 @@ function renderModelList() {
     ? list0.length + ' modèles ' + info.label + ' chargés en direct avec ta clé.'
     : (errorByProvider[prov]
       ? errorByProvider[prov]
-      : (prov === 'standard'
-        ? 'Liste vérifiée du catalogue Cartel Standard (28 modèles). Ajoute ta clé puis « Actualiser » pour charger la liste en direct.'
-        : (getKey(prov)
-          ? 'Modèles Cartel Pro pas encore chargés. Clique « Actualiser » pour les charger avec ta clé.'
-          : 'Ajoute ta clé Cartel Pro puis « Actualiser » : la liste vient de ton compte, aucun catalogue n’est inventé.'))));
+      : (getKey(prov)
+          ? 'Modèles ' + info.label + ' pas encore chargés en direct. Clique « Actualiser » pour les charger avec ta clé.'
+          : 'Ajoute ta clé ' + info.label + ' puis « Actualiser » : la liste vient de ton compte.')));
   const families = [...new Set(list0.map((m) => m.family))].sort();
   const sel = $('#family-filter');
   const keep = sel.value;
@@ -1088,13 +1019,13 @@ function renderModelList() {
     const price = GUEST_MODE
       ? (m.free ? '<span class="badge free">gratuit</span>' : '')
       : (m.free
-      ? '<span class="badge free">' + (prov === 'standard' ? 'gratuit · quota 1,5 M/jour' : 'gratuit') + '</span>'
+      ? '<span class="badge free">gratuit</span>'
       : (m.priceIn != null && m.priceOut != null
         ? '<span>' + m.priceIn + ' $ / ' + m.priceOut + ' $</span><br><span>par 1 M tokens</span>'
         : (m.priceIn != null ? '<span>' + m.priceIn + ' $ / 1 M entrée</span>' : '')));
     btn.innerHTML = '<span class="info"><span class="id">' + esc(displayModelId(m.id)) + '</span>' +
       '<span class="sub" style="display:block">' + esc(tags) +
-      (!GUEST_MODE && prov === 'standard' && !m.free ? ' · solde requis' : '') + '</span></span>' +
+      (!GUEST_MODE && !m.free && m.priceIn != null ? ' · solde requis' : '') + '</span></span>' +
       '<span class="price">' + price + '</span>';
     btn.addEventListener('click', () => {
       const c = ensureConv();
@@ -1118,8 +1049,8 @@ function renderModelList() {
       }
       c.updatedAt = Date.now();
       saveConversations(); renderModelButton(); renderMessages(); renderModelList(); renderConvList();
-      if (!GUEST_MODE && prov === 'standard' && !m.free)
-        showError('Modèle payant sélectionné : ' + displayModelId(m.id) + '. Il demande un solde sur ton compte Cartel Standard (quota gratuit uniquement sur les deux modèles Qwen marqués gratuits).');
+      if (!GUEST_MODE && !m.free && m.priceIn != null)
+        showError('Modèle payant sélectionné : ' + displayModelId(m.id) + '. Il demande un solde sur ton compte ' + info.label + '.');
       closeModal('#model-modal');
     });
     $('#model-list').appendChild(btn);
@@ -1142,7 +1073,7 @@ function renderKeyStatus() {
       : 'Aucune clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur pour le moment.';
     input.value = '';
     input.placeholder = has ? '•••••••••••• (clé déjà enregistrée)'
-      : (prov === 'pro' ? 'mgw_… (colle ta clé ici)' : 'sk-… (colle ta clé ici)');
+      : 'Colle ta clé ici';
   }
 }
 async function testKey(key, provider) {
@@ -1171,26 +1102,26 @@ function errorMessage(status, bodyText, provider) {
     detail = (j.error && (j.error.message || j.error)) || j.message || '';
     if (typeof detail !== 'string') detail = '';
   } catch { detail = ''; }
+  // Le serveur ne renvoie que des erreurs neutres en français : on les
+  // affiche telles quelles, sans aucun détail d'origine.
+  if (detail) return detail.slice(0, 320);
   if (GUEST_MODE) {
-    if (detail) return publicText(detail).slice(0, 320);
     if (status === 401) return 'Ta session invité a expiré ou a été révoquée. Entre à nouveau le code d’accès.';
     if (status === 403) return 'Cette demande n’est pas autorisée pour ton accès invité.';
     if (status === 429) return 'Limite atteinte pour ton accès invité. Réessaie plus tard.';
     if (status >= 500) return 'Service de discussion indisponible pour le moment. Réessaie dans un moment.';
     return 'La demande a été refusée (' + status + '). Vérifie le modèle choisi puis réessaie.';
   }
-  const suffix = detail ? ' Détail : ' + publicText(detail).slice(0, 220) : '';
-  if (status === 400) return 'Requête invalide pour ' + info.label + ' (400) : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.' + suffix;
-  if (status === 401) return 'Clé API ' + info.label + ' invalide ou inconnue (401). Ouvre « Clé API & réglages », vérifie ta clé puis réessaie.' + suffix;
-  if (status === 402) return 'Solde ou crédit insuffisant (402) pour cette demande ' + info.label + '. Vérifie ton compte ou change de modèle.' + suffix;
-  if (status === 403) return 'Modèle non activé pour cette clé ' + info.label + ' (403). Choisis un modèle dans la liste de ton compte, puis réessaie.' + suffix;
-  if (status === 404) return 'Modèle ou service introuvable pour ' + info.label + ' (404). Recharge la liste des modèles puis réessaie.' + suffix;
-  if (status === 413) return 'Requête trop volumineuse pour ' + info.label + ' (413, limite 2 Mo). Raccourcis la conversation ou l’image puis réessaie.' + suffix;
-  if (status === 429) return 'Limite atteinte pour ' + info.label + ' (429, 120 requêtes par minute). Attends un peu puis réessaie, ou change de modèle.' + suffix;
-  if (status === 502 || status === 503) return 'Service ' + info.label + ' indisponible (' + status + '). Réessaie dans un moment ou change de modèle.' + suffix;
-  if (status === 504) return 'Délai dépassé côté service ' + info.label + ' (504). Réessaie, ou choisis un modèle plus rapide.' + suffix;
-  if (status >= 500) return 'Service ' + info.label + ' indisponible ou modèle indisponible (' + status + '). Réessaie dans un moment ou change de modèle.' + suffix;
-  return 'Erreur du service ' + info.label + ' (' + status + ').' + suffix;
+  if (status === 400) return 'Requête invalide pour ' + info.label + ' (400) : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.';
+  if (status === 401) return 'Clé API ' + info.label + ' invalide ou inconnue (401). Ouvre « Clé API & réglages », vérifie ta clé puis réessaie.';
+  if (status === 402) return 'Solde ou crédit insuffisant (402) pour cette demande ' + info.label + '. Vérifie ton compte ou change de modèle.';
+  if (status === 403) return 'Modèle non activé pour cette clé ' + info.label + ' (403). Choisis un modèle dans la liste de ton compte, puis réessaie.';
+  if (status === 404) return 'Modèle introuvable pour ' + info.label + ' (404). Recharge la liste des modèles puis réessaie.';
+  if (status === 413) return 'Requête trop volumineuse pour ' + info.label + ' (413, limite 2 Mo). Raccourcis la conversation ou l’image puis réessaie.';
+  if (status === 429) return 'Limite atteinte pour ' + info.label + ' (429). Attends un peu puis réessaie, ou change de modèle.';
+  if (status === 504) return 'Délai dépassé côté service ' + info.label + ' (504). Réessaie, ou choisis un modèle plus rapide.';
+  if (status >= 500) return 'Service ' + info.label + ' indisponible (' + status + '). Réessaie dans un moment ou change de modèle.';
+  return 'Erreur du service ' + info.label + ' (' + status + ').';
 }
 
 function buildPayload(conv) {
@@ -1382,7 +1313,7 @@ function exportConversation(convArg) {
   if (!conv || !conv.messages.length) { showError('Rien à exporter : cette conversation est vide.'); return; }
   let md = '# ' + conv.title + '\n\nExporté le ' + new Date().toLocaleString('fr-FR') + '\n';
   for (const m of conv.messages) {
-    if (m.role === 'notice') { md += '\n_' + publicText(m.content) + '_\n'; continue; }
+    if (m.role === 'notice') { md += '\n_' + migrateNotice(m.content) + '_\n'; continue; }
     md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + (!GUEST_MODE && m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model) : '')) + '\n\n';
     if (m.image) md += '_(image jointe)_\n\n';
     if (m.reasoning) md += '<details><summary>Raisonnement</summary>\n\n' + m.reasoning + '\n\n</details>\n\n';
@@ -1837,8 +1768,7 @@ function init() {
       const { status } = keyEls(prov);
       localStorage.removeItem(providerInfo(prov).lsKey);
       liveByProvider[prov] = false; errorByProvider[prov] = '';
-      if (prov === 'pro') modelsByProvider.pro = [];
-      else modelsByProvider.standard = FALLBACK_MODELS.slice();
+      modelsByProvider[prov] = [];
       renderKeyStatus(); renderWelcome(); renderModelButton();
       status.textContent = 'Clé ' + providerInfo(prov).label + ' supprimée de ce navigateur.';
     });
