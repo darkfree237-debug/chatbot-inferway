@@ -249,6 +249,10 @@ let guestHeartbeatTimer = null;
 let guestModelsLive = false;
 let guestEnabledKnown = true;
 let guestProfile = null;
+let guestEventSource = null;
+let guestEventRetryTimer = null;
+let guestEventRetryDelay = 1000;
+let lastGuestQuotaSignature = '';
 
 const ROBOT_SVG = '<svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
 const CHAT_ICO = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/></svg>';
@@ -713,8 +717,27 @@ function renderGuestQuota(profile) {
   if (card) card.hidden = false;
   if (!guest) {
     if (quota) quota.hidden = true;
+    const topQuota = $('#guest-quota-top');
+    if (topQuota) topQuota.hidden = true;
+    lastGuestQuotaSignature = '';
     return;
   }
+  const topQuota = $('#guest-quota-top');
+  const topQuotaValue = $('#guest-quota-top-value');
+  if (topQuota) topQuota.hidden = !(guest && guest.kind === 'named');
+  if (topQuotaValue && guest && guest.kind === 'named') {
+    topQuotaValue.textContent = fmtInt(guest.tokensRemaining) + ' tokens';
+  }
+  const quotaSignature = guest
+    ? [guest.id, guest.name, guest.tokenQuota, guest.tokensUsed, guest.tokensRemaining].join('|') : '';
+  if (quota && quotaSignature && quotaSignature !== lastGuestQuotaSignature &&
+      lastGuestQuotaSignature) {
+    quota.classList.remove('quota-pulse');
+    void quota.offsetWidth;
+    quota.classList.add('quota-pulse');
+    setTimeout(() => quota.classList.remove('quota-pulse'), 700);
+  }
+  lastGuestQuotaSignature = quotaSignature;
   const name = guest.kind === 'named' && guest.name ? guest.name : 'Accès invité';
   const nameEl = $('#guest-name');
   const avatar = $('#guest-avatar');
@@ -734,7 +757,9 @@ function renderGuestQuota(profile) {
     if (percentEl) percentEl.textContent = String(percent).replace('.', ',') + ' %';
     if (fill) fill.style.width = percent + '%';
     if (text) text.textContent = fmtInt(guest.tokensUsed) + ' / ' + fmtInt(guest.tokenQuota) +
-      ' tokens utilisés · ' + fmtInt(guest.tokensRemaining) + ' restants';
+      ' tokens utilisés · ' + fmtInt(guest.tokensRemaining) + ' restants' +
+      (Number(guest.estimatedTokensUsed) > 0
+        ? ' · estimation incluse quand l’usage exact n’est pas retourné' : '');
   } else {
     if (percentEl) percentEl.textContent = 'Code commun';
     if (fill) fill.style.width = '0%';
@@ -830,6 +855,52 @@ async function fetchGuestModels() {
   ensureGuestModelSelection();
   return true;
 }
+function stopGuestEvents() {
+  if (guestEventRetryTimer) clearTimeout(guestEventRetryTimer);
+  guestEventRetryTimer = null;
+  if (guestEventSource) guestEventSource.close();
+  guestEventSource = null;
+}
+function startGuestEvents() {
+  if (!GUEST_MODE || guestEventSource || !window.EventSource) return;
+  const source = new EventSource('/api/guest/events');
+  guestEventSource = source;
+  const apply = (event) => {
+    guestEventRetryDelay = 1000;
+    let data;
+    try { data = JSON.parse(event.data); } catch { return; }
+    if (data.settings) guestSettings = data.settings;
+    if (data.guest) renderGuestQuota(data.guest);
+    if (data.enabled === false && guestEnabledKnown) {
+      guestEnabledKnown = false;
+      showError('L’accès invité est temporairement coupé par l’administrateur.');
+    } else if (data.enabled !== false) {
+      guestEnabledKnown = true;
+    }
+  };
+  source.addEventListener('guest', apply);
+  const revoked = () => {
+    stopGuestEvents();
+    stopGuestHeartbeat();
+    guestProfile = null;
+    renderGuestQuota(null);
+    showGuestLogin('Ta session invité a été révoquée ou supprimée. Entre un nouveau code d’accès.');
+  };
+  source.addEventListener('revoked', revoked);
+  source.addEventListener('deleted', revoked);
+  source.onerror = () => {
+    // Reconnexion manuelle avec backoff ; le heartbeat reste le repli
+    // et continue d'actualiser le quota pendant la coupure SSE.
+    if (guestEventSource === source) guestEventSource = null;
+    source.close();
+    if (guestEventRetryTimer) return;
+    guestEventRetryTimer = setTimeout(() => {
+      guestEventRetryTimer = null;
+      if (guestProfile) startGuestEvents();
+    }, guestEventRetryDelay);
+    guestEventRetryDelay = Math.min(15000, guestEventRetryDelay * 2);
+  };
+}
 async function guestHeartbeat() {
   if (!GUEST_MODE) return;
   try {
@@ -844,13 +915,16 @@ async function guestHeartbeat() {
     }
   } catch (error) {
     if (error.status === 401) {
+      stopGuestEvents();
       stopGuestHeartbeat();
       showGuestLogin('Ta session invité a expiré ou a été révoquée. Entre à nouveau le code d’accès.');
     }
   }
 }
 function startGuestHeartbeat() {
-  if (!GUEST_MODE || guestHeartbeatTimer) return;
+  if (!GUEST_MODE) return;
+  startGuestEvents();
+  if (guestHeartbeatTimer) return;
   guestHeartbeat();
   guestHeartbeatTimer = setInterval(guestHeartbeat, 15000);
 }
@@ -1905,6 +1979,7 @@ function init() {
     const logoutBtn = $('#btn-guest-logout');
     if (logoutBtn) logoutBtn.addEventListener('click', async () => {
       try { await guestJson('/api/guest/logout', { method: 'POST', body: '{}' }); } catch { /* session locale fermée */ }
+      stopGuestEvents();
       stopGuestHeartbeat();
       guestProfile = null;
       renderGuestQuota(null);

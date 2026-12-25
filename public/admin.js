@@ -1,14 +1,27 @@
 'use strict';
-/* Cartel AI — dashboard admin. Aucun secret n'est reçu ni affiché :
-   le serveur ne renvoie que des booléens de configuration. */
+/* Cartel AI — dashboard admin v12.
+   Rendu stable : les cartes utilisateurs sont créées une fois puis mises
+   à jour en place. Les événements temps réel ne reconstruisent plus toute
+   la liste, donc focus, brouillons, scroll et animations restent propres.
+   Aucun secret n'est reçu ni affiché. */
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value == null ? '' : value)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
 let eventSource = null;
 let pollTimer = null;
+let reconnectTimer = null;
+let reconnectDelay = 1000;
 let settingsDirty = false;
-const quotaDrafts = new Map();
+let currentStats = null;
+let activeFilter = 'all';
+let searchText = '';
+const guestCards = new Map(); // id -> { el, refs, signature }
+const editDrafts = new Map(); // id -> { name, tokenQuota }
+const editingGuests = new Set();
+const busyGuests = new Set();
+let confirmResolver = null;
 
 async function api(path, options) {
   const response = await fetch(path, Object.assign({
@@ -25,6 +38,9 @@ async function api(path, options) {
   }
   return data;
 }
+function fmtInt(value) {
+  return new Intl.NumberFormat('fr-FR').format(Math.max(0, Number(value) || 0));
+}
 function formatDate(timestamp) {
   if (!timestamp) return '—';
   return new Date(timestamp).toLocaleString('fr-FR', {
@@ -32,8 +48,13 @@ function formatDate(timestamp) {
     hour: '2-digit', minute: '2-digit',
   });
 }
-function fmtInt(value) {
-  return new Intl.NumberFormat('fr-FR').format(Math.max(0, Number(value) || 0));
+function relativeTime(timestamp) {
+  if (!timestamp) return 'jamais';
+  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (seconds < 45) return 'à l’instant';
+  if (seconds < 3600) return 'il y a ' + Math.max(1, Math.floor(seconds / 60)) + ' min';
+  if (seconds < 86400) return 'il y a ' + Math.floor(seconds / 3600) + ' h';
+  return 'il y a ' + Math.floor(seconds / 86400) + ' j';
 }
 async function copyTextExact(text) {
   if (navigator.clipboard && window.isSecureContext) {
@@ -51,25 +72,317 @@ async function copyTextExact(text) {
   area.remove();
   if (!ok) throw new Error('Copie impossible dans ce navigateur.');
 }
+function toast(text, type) {
+  const box = $('#toasts');
+  const el = document.createElement('div');
+  el.className = 'toast ' + (type || 'success');
+  el.textContent = text;
+  box.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(18px)';
+    setTimeout(() => el.remove(), 260);
+  }, 4200);
+}
+function setMessage(text, isError) {
+  if (!text) return;
+  toast(text, isError ? 'error' : 'success');
+}
+function askConfirm(title, text, okLabel) {
+  $('#confirm-title').textContent = title;
+  $('#confirm-text').textContent = text;
+  $('#confirm-ok').textContent = okLabel || 'Confirmer';
+  $('#confirm-modal').hidden = false;
+  $('#confirm-cancel').focus();
+  return new Promise((resolve) => { confirmResolver = resolve; });
+}
+function closeConfirm(value) {
+  $('#confirm-modal').hidden = true;
+  if (confirmResolver) confirmResolver(Boolean(value));
+  confirmResolver = null;
+}
+$('#confirm-cancel').addEventListener('click', () => closeConfirm(false));
+$('#confirm-ok').addEventListener('click', () => closeConfirm(true));
+$('#confirm-modal').addEventListener('click', (event) => {
+  if (event.target === event.currentTarget) closeConfirm(false);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('#confirm-modal').hidden) closeConfirm(false);
+});
+
+function animateNumber(el, value, suffix) {
+  if (!el) return;
+  const target = Math.max(0, Number(value) || 0);
+  const current = Number(el.dataset.numericValue || 0);
+  el.dataset.numericValue = String(target);
+  if (current === target || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    el.textContent = fmtInt(target) + (suffix || '');
+    return;
+  }
+  const started = performance.now();
+  const duration = 520;
+  const frame = (now) => {
+    const progress = Math.min(1, (now - started) / duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const shown = Math.round(current + (target - current) * eased);
+    el.textContent = fmtInt(shown) + (suffix || '');
+    if (progress < 1 && Number(el.dataset.numericValue) === target) {
+      requestAnimationFrame(frame);
+    }
+  };
+  requestAnimationFrame(frame);
+}
 function showInvitationCode(guest, code) {
   $('#invitation-code-name').textContent = guest && guest.name ? guest.name : 'l’invité';
   $('#invitation-code-value').textContent = code;
-  $('#invitation-code-panel').hidden = false;
-  $('#invitation-code-panel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const panel = $('#invitation-code-panel');
+  panel.hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
-function setMessage(text, isError) {
-  const el = $('#dashboard-message');
-  el.textContent = text || '';
-  el.className = isError ? 'error' : 'success';
+function setLiveState(state, text) {
+  const pill = $('#live-pill');
+  pill.className = 'live-pill ' + state;
+  $('#live-status').textContent = text;
+}
+
+function guestTitle(guest) {
+  return guest.kind === 'named' ? (guest.name || 'Invité') : 'Accès commun ' + guest.shortId;
+}
+function statusLabel(guest) {
+  if (guest.codeStatus === 'revoked') return 'Révoqué';
+  if (guest.kind !== 'named') return 'Code commun';
+  return { pending: 'Code en attente', used: 'Code utilisé' }[guest.codeStatus] || guest.codeStatus || 'Actif';
+}
+function matchesFilter(guest) {
+  if (activeFilter === 'active' && guest.codeStatus === 'revoked') return false;
+  if (activeFilter === 'pending' && guest.codeStatus !== 'pending') return false;
+  if (activeFilter === 'revoked' && guest.codeStatus !== 'revoked') return false;
+  if (activeFilter === 'online' && !guest.online) return false;
+  if (!searchText) return true;
+  return (guestTitle(guest) + ' ' + guest.shortId + ' ' + statusLabel(guest))
+    .toLowerCase().includes(searchText);
+}
+function createGuestCard(guest) {
+  const el = document.createElement('article');
+  el.className = 'guest enter';
+  el.dataset.guestId = guest.id;
+  el.innerHTML = `
+    <div class="guest-top">
+      <span class="avatar" data-ref="avatar" aria-hidden="true">I</span>
+      <div class="guest-title">
+        <div class="guest-name" data-ref="name"></div>
+        <div class="guest-sub" data-ref="sub"></div>
+        <div class="pills">
+          <span class="pill offline" data-ref="online-pill">Hors ligne</span>
+          <span class="pill used" data-ref="status-pill">Actif</span>
+          <span class="pill generating" data-ref="generating-pill" hidden>Génération…</span>
+        </div>
+      </div>
+    </div>
+    <div class="quota-box">
+      <div class="quota-head"><strong>Quota tokens</strong><span data-ref="quota-percent">0 %</span></div>
+      <div class="quota-numbers"><b data-ref="quota-remaining">0</b><span data-ref="quota-detail">restants</span></div>
+      <div class="quota-bar" aria-hidden="true"><i data-ref="quota-fill"></i></div>
+      <div class="quota-meta" data-ref="quota-meta"></div>
+    </div>
+    <div class="metrics">
+      <div class="metric"><b data-ref="messages-today">0</b><span>messages aujourd’hui</span></div>
+      <div class="metric"><b data-ref="tokens-today">0</b><span>tokens aujourd’hui</span></div>
+      <div class="metric"><b data-ref="messages-total">0</b><span>messages au total</span></div>
+    </div>
+    <div class="guest-dates" data-ref="dates"></div>
+    <div class="guest-actions" data-ref="actions"></div>
+    <div class="edit-panel" data-ref="edit-panel" hidden>
+      <div class="edit-grid">
+        <label class="field"><span>Nom</span>
+          <input type="text" maxlength="60" data-edit-name aria-label="Nom de l’invité"></label>
+        <label class="field"><span>Quota en tokens</span>
+          <input type="number" min="1" max="100000000" step="1" data-edit-quota aria-label="Quota en tokens"></label>
+      </div>
+      <div class="quick-actions">
+        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="10000">+10 000</button>
+        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="50000">+50 000</button>
+        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="100000">+100 000</button>
+        <button class="btn-ghost btn-small" type="button" data-action="reset-tokens">Réinitialiser l’usage tokens</button>
+      </div>
+      <div class="actions">
+        <button class="btn-primary btn-small" type="button" data-action="save-edit">Enregistrer</button>
+        <button class="btn-ghost btn-small" type="button" data-action="cancel-edit">Annuler</button>
+      </div>
+    </div>`;
+  const refs = {};
+  el.querySelectorAll('[data-ref]').forEach((node) => { refs[node.dataset.ref] = node; });
+  refs.editName = el.querySelector('[data-edit-name]');
+  refs.editQuota = el.querySelector('[data-edit-quota]');
+  const record = { el, refs, signature: '' };
+  guestCards.set(guest.id, record);
+  setTimeout(() => el.classList.remove('enter'), 650);
+  return record;
+}
+function actionButton(action, label, className) {
+  return '<button class="' + className + ' btn-small" type="button" data-action="' +
+    action + '">' + label + '</button>';
+}
+function renderGuestActions(record, guest) {
+  const busy = busyGuests.has(guest.id);
+  const named = guest.kind === 'named';
+  const revoked = guest.codeStatus === 'revoked';
+  const buttons = [];
+  if (named) buttons.push(actionButton('edit', editingGuests.has(guest.id) ? 'Fermer l’édition' : 'Modifier', 'btn-ghost'));
+  if (revoked && named) buttons.push(actionButton('restore', 'Rétablir', 'btn-soft'));
+  if (named && !revoked && (guest.codeStatus === 'pending' || !guest.hasSession)) {
+    buttons.push(actionButton('regenerate', guest.codeStatus === 'pending' ? 'Régénérer le code' : 'Nouveau code', 'btn-ghost'));
+  }
+  if (!revoked && guest.hasSession) buttons.push(actionButton('disconnect', 'Déconnecter', 'btn-ghost'));
+  if (!revoked) buttons.push(actionButton('revoke', 'Révoquer', 'btn-danger'));
+  buttons.push(actionButton('delete', 'Supprimer', 'btn-danger'));
+  const html = buttons.join('');
+  if (record.refs.actions.innerHTML !== html) record.refs.actions.innerHTML = html;
+  record.refs.actions.querySelectorAll('button').forEach((button) => { button.disabled = busy; });
+}
+function updateGuestCard(guest) {
+  const record = guestCards.get(guest.id) || createGuestCard(guest);
+  const { el, refs } = record;
+  const named = guest.kind === 'named';
+  const revoked = guest.codeStatus === 'revoked';
+  el.classList.toggle('revoked', revoked);
+  el.classList.toggle('online', Boolean(guest.online));
+  el.hidden = !matchesFilter(guest);
+
+  const title = guestTitle(guest);
+  refs.avatar.textContent = title.trim().charAt(0).toUpperCase() || 'I';
+  refs.name.textContent = title;
+  refs.sub.textContent = named
+    ? 'Invitation personnelle · ' + guest.shortId
+    : 'Appareil connecté par code commun · ' + guest.shortId;
+  refs['online-pill'].className = 'pill ' + (guest.online ? 'online' : 'offline');
+  refs['online-pill'].textContent = guest.online ? 'En ligne' : 'Hors ligne';
+  refs['status-pill'].className = 'pill ' + (guest.codeStatus || 'used');
+  refs['status-pill'].textContent = statusLabel(guest);
+  refs['generating-pill'].hidden = !guest.generating;
+
+  if (named) {
+    const percent = Math.min(100, Math.max(0, Number(guest.tokenQuotaPercent) || 0));
+    refs['quota-percent'].textContent = String(percent).replace('.', ',') + ' % utilisés';
+    animateNumber(refs['quota-remaining'], guest.tokensRemaining);
+    refs['quota-detail'].textContent = 'tokens restants sur ' + fmtInt(guest.tokenQuota);
+    const fill = refs['quota-fill'];
+    fill.style.width = percent + '%';
+    fill.className = guest.tokensRemaining <= 0 ? 'empty' : (percent >= 80 ? 'low' : '');
+    refs['quota-meta'].textContent = fmtInt(guest.tokensUsed) + ' utilisés' +
+      (Number(guest.estimatedTokensUsed) > 0
+        ? ' · dont ' + fmtInt(guest.estimatedTokensUsed) + ' estimés' : '') +
+      (revoked ? ' · accès coupé, quota conservé' : '');
+  } else {
+    refs['quota-percent'].textContent = 'Sans quota personnel';
+    refs['quota-remaining'].textContent = '∞';
+    delete refs['quota-remaining'].dataset.numericValue;
+    refs['quota-detail'].textContent = 'code commun, limites quotidiennes seulement';
+    refs['quota-fill'].style.width = '0%';
+    refs['quota-meta'].textContent = revoked
+      ? 'Appareil révoqué. Supprime-le ou laisse-le comme historique.'
+      : 'Crée une invitation nommée pour attribuer un quota personnel.';
+  }
+
+  animateNumber(refs['messages-today'], guest.messagesToday);
+  animateNumber(refs['tokens-today'], guest.tokensToday || 0);
+  animateNumber(refs['messages-total'], guest.totalMessages);
+  refs.dates.innerHTML =
+    (named ? 'Invitation créée' : 'Première activité') + ' : ' + esc(formatDate(guest.createdAt)) + '<br>' +
+    'Dernière activité : ' + esc(formatDate(guest.lastSeenAt)) + ' (' + esc(relativeTime(guest.lastSeenAt)) + ')' +
+    (guest.codeUsedAt ? '<br>Code utilisé : ' + esc(formatDate(guest.codeUsedAt)) : '') +
+    (guest.revokedAt ? '<br>Révoqué : ' + esc(formatDate(guest.revokedAt)) : '') +
+    (guest.restoredAt ? '<br>Rétabli : ' + esc(formatDate(guest.restoredAt)) : '');
+
+  const editing = editingGuests.has(guest.id);
+  refs['edit-panel'].hidden = !editing;
+  if (editing) {
+    const draft = editDrafts.get(guest.id) || {};
+    if (document.activeElement !== refs.editName) {
+      refs.editName.value = draft.name != null ? draft.name : (guest.name || '');
+    }
+    if (document.activeElement !== refs.editQuota) {
+      refs.editQuota.value = draft.tokenQuota != null ? draft.tokenQuota : guest.tokenQuota;
+    }
+  }
+  renderGuestActions(record, guest);
+  return record;
+}
+function renderGuests(stats) {
+  const list = $('#guest-list');
+  const seen = new Set();
+  const ordered = [];
+  for (const guest of stats.guests) {
+    seen.add(guest.id);
+    ordered.push(updateGuestCard(guest));
+  }
+  for (const [id, record] of [...guestCards.entries()]) {
+    if (!seen.has(id)) {
+      record.el.remove();
+      guestCards.delete(id);
+      editDrafts.delete(id);
+      editingGuests.delete(id);
+      busyGuests.delete(id);
+    }
+  }
+  // Réordonne seulement si nécessaire : aucun saut pendant l'édition.
+  let cursor = list.firstElementChild;
+  for (const record of ordered) {
+    if (cursor !== record.el) list.insertBefore(record.el, cursor);
+    cursor = record.el.nextElementSibling;
+  }
+  let empty = list.querySelector('.empty');
+  const visibleCount = stats.guests.filter(matchesFilter).length;
+  if (!visibleCount) {
+    if (!empty) {
+      empty = document.createElement('div');
+      empty.className = 'empty';
+      list.appendChild(empty);
+    }
+    empty.textContent = stats.guests.length
+      ? 'Aucun invité ne correspond à ce filtre ou à cette recherche.'
+      : 'Aucun invité pour le moment. Crée une invitation nommée dans le panneau de droite.';
+    empty.hidden = false;
+  } else if (empty) {
+    empty.hidden = true;
+  }
+  $('#count-all').textContent = stats.guests.length;
+  $('#count-active').textContent = stats.guests.filter((g) => g.codeStatus !== 'revoked').length;
+  $('#count-pending').textContent = stats.guests.filter((g) => g.codeStatus === 'pending').length;
+  $('#count-online').textContent = stats.guests.filter((g) => g.online).length;
+  $('#count-revoked').textContent = stats.guests.filter((g) => g.codeStatus === 'revoked').length;
+}
+function renderSettings(stats) {
+  if (settingsDirty) return;
+  const form = $('#settings-form');
+  if (form.contains(document.activeElement)) return;
+  const s = stats.settings;
+  $('#set-enabled').checked = s.guestEnabled;
+  $('#set-shared-code-enabled').checked = s.sharedCodeEnabled !== false;
+  $('#set-max-guests').value = s.maxGuests;
+  $('#set-session-days').value = s.sessionDays;
+  $('#set-daily-guest').value = s.dailyPerGuest;
+  $('#set-daily-global').value = s.dailyGlobal;
+  $('#set-max-tokens').value = s.maxOutputTokens;
+  $('#set-max-concurrent').value = s.maxConcurrent;
+  $('#set-access-standard').checked = s.allowedAccess.standard;
+  $('#set-access-pro').checked = s.allowedAccess.pro;
+  $('#set-models').value = s.allowedModels.join('\n');
 }
 function renderStats(stats) {
   if (!stats) return;
-  $('#stat-online').textContent = stats.online;
-  $('#stat-generations').textContent = stats.activeGenerations;
+  currentStats = stats;
+  animateNumber($('#stat-online'), stats.online);
+  animateNumber($('#stat-generations'), stats.activeGenerations);
   $('#stat-concurrency').textContent = 'maximum ' + stats.settings.maxConcurrent;
-  $('#stat-guests').textContent = stats.registeredGuests + ' / ' + stats.maxGuests;
-  $('#stat-messages').textContent = stats.messagesToday;
-  $('#stat-global-limit').textContent = 'limite globale ' + stats.settings.dailyGlobal;
+  $('#stat-guests').textContent = fmtInt(stats.registeredGuests) + ' / ' + fmtInt(stats.maxGuests);
+  $('#stat-guests-sub').textContent = fmtInt(stats.revokedGuests || 0) + ' révoqué(s) conservé(s) dans l’historique';
+  animateNumber($('#stat-messages'), stats.messagesToday);
+  $('#stat-global-limit').textContent = 'limite globale ' + fmtInt(stats.settings.dailyGlobal);
+  animateNumber($('#stat-tokens'), stats.tokensToday || 0);
+  $('#stat-tokens-sub').textContent = 'quota restant total : ' + fmtInt(stats.totalTokensRemaining || 0);
+  $('#updated-at').textContent = 'Actualisé à ' + new Date(stats.now || Date.now())
+    .toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
   const config = stats.config || {};
   $('#config-standard').textContent = config.standardKeyPresent ? 'Présente ✓' : 'Absente';
@@ -77,102 +390,8 @@ function renderStats(stats) {
   $('#config-guest').textContent = config.guestConfigured ? 'Oui ✓' : 'Non';
   $('#config-data').textContent = config.dataReady ? 'Oui ✓' : 'Problème détecté';
 
-  const list = $('#guest-list');
-  list.querySelectorAll('[data-quota-input]').forEach((input) => {
-    if (document.activeElement === input) quotaDrafts.set(input.dataset.quotaInput, input.value);
-  });
-  if (!stats.guests.length) {
-    list.innerHTML = '<p class="muted">Aucun invité pour le moment. Crée une invitation nommée ci-dessus.</p>';
-  } else {
-    const statusLabel = { pending: 'Code en attente', used: 'Code utilisé', revoked: 'Révoqué' };
-    list.innerHTML = stats.guests.map((guest) => {
-      const named = guest.kind === 'named';
-      const title = named ? esc(guest.name || 'Invité') : 'Accès commun ' + esc(guest.shortId);
-      const quota = named
-        ? `<br>Quota tokens : <strong>${fmtInt(guest.tokensUsed)} / ${fmtInt(guest.tokenQuota)}</strong> utilisés · <strong>${fmtInt(guest.tokensRemaining)} restants</strong>
-           <span class="quota-bar" aria-hidden="true"><i style="width:${Math.min(100, guest.tokenQuotaPercent || 0)}%"></i></span>`
-        : '<br>Quota tokens : aucun quota personnel (code commun)';
-      const actions = named ? `
-          <div class="quota-row">
-            <input type="number" min="1" max="100000000" step="1" value="${esc(quotaDrafts.get(guest.id) || guest.tokenQuota)}"
-              data-quota-input="${esc(guest.id)}" aria-label="Quota en tokens de ${title}">
-            <button class="btn-ghost btn-small" type="button" data-quota-save="${esc(guest.id)}">Quota</button>
-          </div>
-          ${guest.codeStatus !== 'used'
-            ? `<button class="btn-ghost btn-small" type="button" data-regenerate="${esc(guest.id)}">Régénérer le code</button>` : ''}
-          ${guest.codeStatus !== 'revoked'
-            ? `<button class="btn-danger btn-small" type="button" data-revoke="${esc(guest.id)}">Révoquer</button>` : ''}`
-        : `<button class="btn-danger btn-small" type="button" data-revoke="${esc(guest.id)}">Révoquer</button>`;
-      return `
-      <article class="guest">
-        <div class="guest-main">
-          <div class="guest-id">${title}
-            <span class="pill ${guest.online ? 'online' : 'offline'}">${guest.online ? 'En ligne' : 'Hors ligne'}</span>
-            ${named ? `<span class="pill ${esc(guest.codeStatus)}">${esc(statusLabel[guest.codeStatus] || guest.codeStatus)}</span>` : ''}
-          </div>
-          <div class="guest-meta">
-            ${named ? 'Invitation créée' : 'Première activité'} : ${esc(formatDate(guest.createdAt))}<br>
-            Dernière activité : ${esc(formatDate(guest.lastSeenAt))}<br>
-            Messages : ${guest.messagesToday} aujourd’hui · ${guest.totalMessages} au total${quota}
-          </div>
-        </div>
-        <div class="guest-actions">${actions}</div>
-      </article>`;
-    }).join('');
-    list.querySelectorAll('[data-quota-input]').forEach((input) => {
-      input.addEventListener('input', () => quotaDrafts.set(input.dataset.quotaInput, input.value));
-    });
-    list.querySelectorAll('[data-quota-save]').forEach((button) => {
-      button.addEventListener('click', async () => {
-        const input = list.querySelector('[data-quota-input="' + CSS.escape(button.dataset.quotaSave) + '"]');
-        try {
-          const next = await api('/api/admin/guests/' + encodeURIComponent(button.dataset.quotaSave) + '/quota',
-            { method: 'POST', body: JSON.stringify({ tokenQuota: Number(input.value) }) });
-          quotaDrafts.delete(button.dataset.quotaSave);
-          renderStats(next);
-          setMessage('Quota en tokens mis à jour.');
-        } catch (error) { setMessage(error.message, true); }
-      });
-    });
-    list.querySelectorAll('[data-regenerate]').forEach((button) => {
-      button.addEventListener('click', async () => {
-        if (!confirm('Régénérer un nouveau code ? L’ancien code ne fonctionnera plus.')) return;
-        try {
-          const data = await api('/api/admin/guests/' + encodeURIComponent(button.dataset.regenerate) + '/regenerate-code',
-            { method: 'POST', body: '{}' });
-          renderStats(data.stats);
-          showInvitationCode(data.guest, data.invitationCode);
-          setMessage('Nouveau code généré. Copie-le maintenant, il ne sera plus affiché.');
-        } catch (error) { setMessage(error.message, true); }
-      });
-    });
-    list.querySelectorAll('[data-revoke]').forEach((button) => {
-      button.addEventListener('click', async () => {
-        if (!confirm('Révoquer cet invité ? Sa session sera coupée immédiatement.')) return;
-        try {
-          const next = await api('/api/admin/guests/' + encodeURIComponent(button.dataset.revoke) + '/revoke',
-            { method: 'POST', body: '{}' });
-          renderStats(next);
-          setMessage('Invité révoqué.');
-        } catch (error) { setMessage(error.message, true); }
-      });
-    });
-  }
-
-  if (!settingsDirty) {
-    const s = stats.settings;
-    $('#set-enabled').checked = s.guestEnabled;
-    $('#set-shared-code-enabled').checked = s.sharedCodeEnabled !== false;
-    $('#set-max-guests').value = s.maxGuests;
-    $('#set-session-days').value = s.sessionDays;
-    $('#set-daily-guest').value = s.dailyPerGuest;
-    $('#set-daily-global').value = s.dailyGlobal;
-    $('#set-max-tokens').value = s.maxOutputTokens;
-    $('#set-max-concurrent').value = s.maxConcurrent;
-    $('#set-access-standard').checked = s.allowedAccess.standard;
-    $('#set-access-pro').checked = s.allowedAccess.pro;
-    $('#set-models').value = s.allowedModels.join('\n');
-  }
+  renderGuests(stats);
+  renderSettings(stats);
 }
 async function refreshStats() {
   const stats = await api('/api/admin/stats');
@@ -181,30 +400,49 @@ async function refreshStats() {
 }
 function startPolling() {
   if (pollTimer) return;
-  $('#live-status').textContent = 'Temps réel en mode secours : actualisation toutes les 5 secondes.';
-  pollTimer = setInterval(() => {
-    refreshStats().catch(() => {});
-  }, 5000);
+  setLiveState('connecting', 'Secours 5 s');
+  pollTimer = setInterval(() => { refreshStats().catch(() => {}); }, 5000);
 }
-function startEvents() {
-  stopEvents();
-  if (!window.EventSource) { startPolling(); return; }
-  eventSource = new EventSource('/api/admin/events');
-  eventSource.addEventListener('stats', (event) => {
-    $('#live-status').textContent = 'Temps réel connecté : les chiffres se mettent à jour automatiquement.';
-    try { renderStats(JSON.parse(event.data)); } catch { /* événement ignoré */ }
-  });
-  eventSource.onerror = () => {
-    if (eventSource) eventSource.close();
-    eventSource = null;
-    startPolling();
-  };
-}
-function stopEvents() {
-  if (eventSource) eventSource.close();
-  eventSource = null;
+function stopPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
+}
+function startEvents() {
+  stopEvents(false);
+  if (!window.EventSource) { startPolling(); return; }
+  setLiveState('connecting', 'Connexion…');
+  const source = new EventSource('/api/admin/events');
+  eventSource = source;
+  source.addEventListener('open', () => {
+    reconnectDelay = 1000;
+    stopPolling();
+    setLiveState('', 'En direct');
+  });
+  source.addEventListener('stats', (event) => {
+    reconnectDelay = 1000;
+    stopPolling();
+    setLiveState('', 'En direct');
+    try { renderStats(JSON.parse(event.data)); } catch { /* événement ignoré */ }
+  });
+  source.onerror = () => {
+    if (eventSource === source) eventSource = null;
+    source.close();
+    setLiveState('offline', 'Reconnexion…');
+    startPolling();
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!$('#dashboard').hidden) startEvents();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(15000, reconnectDelay * 2);
+  };
+}
+function stopEvents(stopPoll) {
+  if (eventSource) eventSource.close();
+  eventSource = null;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (stopPoll !== false) stopPolling();
 }
 function showDashboard() {
   $('#login-card').hidden = true;
@@ -212,12 +450,158 @@ function showDashboard() {
   $('#btn-logout').hidden = false;
 }
 function showLogin(message) {
-  stopEvents();
+  stopEvents(true);
+  setLiveState('connecting', 'Connexion…');
   $('#login-card').hidden = false;
   $('#dashboard').hidden = true;
   $('#btn-logout').hidden = true;
   $('#login-error').textContent = message || '';
 }
+
+async function guestAction(guest, action, options) {
+  const opts = options || {};
+  if (busyGuests.has(guest.id)) return null;
+  busyGuests.add(guest.id);
+  if (currentStats) renderGuests(currentStats);
+  try {
+    const data = await api('/api/admin/guests/' + encodeURIComponent(guest.id) + '/' + action, {
+      method: 'POST',
+      body: JSON.stringify(opts.body || {}),
+    });
+    renderStats(data.stats || data);
+    return data;
+  } finally {
+    busyGuests.delete(guest.id);
+    if (currentStats) renderGuests(currentStats);
+  }
+}
+
+$('#guest-list').addEventListener('input', (event) => {
+  const card = event.target.closest('[data-guest-id]');
+  if (!card) return;
+  const id = card.dataset.guestId;
+  const draft = editDrafts.get(id) || {};
+  if (event.target.matches('[data-edit-name]')) draft.name = event.target.value;
+  if (event.target.matches('[data-edit-quota]')) draft.tokenQuota = event.target.value;
+  editDrafts.set(id, draft);
+});
+$('#guest-list').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-action]');
+  if (!button || !currentStats) return;
+  const card = button.closest('[data-guest-id]');
+  const guest = currentStats.guests.find((item) => item.id === card.dataset.guestId);
+  if (!guest) return;
+  const action = button.dataset.action;
+  try {
+    if (action === 'edit') {
+      if (editingGuests.has(guest.id)) editingGuests.delete(guest.id);
+      else {
+        editingGuests.add(guest.id);
+        editDrafts.set(guest.id, { name: guest.name || '', tokenQuota: guest.tokenQuota });
+      }
+      renderGuests(currentStats);
+      return;
+    }
+    if (action === 'cancel-edit') {
+      editingGuests.delete(guest.id);
+      editDrafts.delete(guest.id);
+      renderGuests(currentStats);
+      return;
+    }
+    if (action === 'quota-add') {
+      const draft = editDrafts.get(guest.id) || { name: guest.name, tokenQuota: guest.tokenQuota };
+      draft.tokenQuota = Math.min(100000000,
+        Math.max(1, Number(draft.tokenQuota) || guest.tokenQuota || 0) + Number(button.dataset.amount));
+      editDrafts.set(guest.id, draft);
+      renderGuests(currentStats);
+      return;
+    }
+    if (action === 'save-edit') {
+      const draft = editDrafts.get(guest.id) || {};
+      const name = String(draft.name == null ? guest.name : draft.name).trim();
+      const tokenQuota = Number(draft.tokenQuota == null ? guest.tokenQuota : draft.tokenQuota);
+      if (name && name !== guest.name) {
+        await guestAction(guest, 'rename', { body: { name } });
+      }
+      const latest = currentStats.guests.find((item) => item.id === guest.id) || guest;
+      if (tokenQuota !== latest.tokenQuota) {
+        await guestAction(latest, 'quota', { body: { tokenQuota } });
+      }
+      editingGuests.delete(guest.id);
+      editDrafts.delete(guest.id);
+      if (currentStats) renderGuests(currentStats);
+      setMessage('Invité mis à jour. Le nouveau quota est visible en direct chez l’invité.');
+      return;
+    }
+    if (action === 'restore') {
+      if (!await askConfirm('Rétablir ' + guestTitle(guest) + ' ?',
+        'Son quota et son historique sont conservés. Si son code avait déjà été utilisé, un nouveau code à usage unique sera généré et affiché une seule fois.',
+        'Rétablir')) return;
+      const data = await guestAction(guest, 'restore');
+      if (data && data.invitationCode) {
+        showInvitationCode(data.guest, data.invitationCode);
+      } else {
+        setMessage('Invité rétabli. Son code en attente fonctionne à nouveau.');
+      }
+      return;
+    }
+    if (action === 'regenerate') {
+      if (!await askConfirm('Régénérer le code ?',
+        'L’ancien code ne fonctionnera plus. Le nouveau code sera affiché une seule fois.',
+        'Régénérer')) return;
+      const data = await guestAction(guest, 'regenerate-code');
+      if (data) {
+        showInvitationCode(data.guest, data.invitationCode);
+      }
+      return;
+    }
+    if (action === 'disconnect') {
+      if (!await askConfirm('Déconnecter ' + guestTitle(guest) + ' ?',
+        'Sa session actuelle sera coupée. Son quota et son historique restent conservés.',
+        'Déconnecter')) return;
+      await guestAction(guest, 'disconnect');
+      setMessage('Invité déconnecté.');
+      return;
+    }
+    if (action === 'reset-tokens') {
+      if (!await askConfirm('Réinitialiser les tokens utilisés ?',
+        'Le compteur d’usage de cet invité repartira à zéro et tout son quota redeviendra disponible.',
+        'Réinitialiser')) return;
+      await guestAction(guest, 'reset-tokens');
+      setMessage('Usage tokens réinitialisé en direct.');
+      return;
+    }
+    if (action === 'revoke') {
+      if (!await askConfirm('Révoquer ' + guestTitle(guest) + ' ?',
+        'Sa session sera coupée immédiatement. Il restera visible dans le dashboard et pourra être rétabli ou supprimé.',
+        'Révoquer')) return;
+      await guestAction(guest, 'revoke');
+      setMessage('Invité révoqué. Il reste rétablissable dans la liste.');
+      return;
+    }
+    if (action === 'delete') {
+      if (!await askConfirm('Supprimer définitivement ' + guestTitle(guest) + ' ?',
+        'Son invitation, son quota et son historique seront effacés du dashboard. Cette action est irréversible.',
+        'Supprimer définitivement')) return;
+      await guestAction(guest, 'delete');
+      setMessage('Invité supprimé définitivement.');
+    }
+  } catch (error) {
+    setMessage(error.message, true);
+  }
+});
+document.querySelectorAll('[data-filter]').forEach((button) => {
+  button.addEventListener('click', () => {
+    activeFilter = button.dataset.filter;
+    document.querySelectorAll('[data-filter]').forEach((item) =>
+      item.classList.toggle('active', item === button));
+    if (currentStats) renderGuests(currentStats);
+  });
+});
+$('#guest-search').addEventListener('input', (event) => {
+  searchText = event.target.value.trim().toLowerCase();
+  if (currentStats) renderGuests(currentStats);
+});
 
 $('#login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -236,7 +620,7 @@ $('#login-form').addEventListener('submit', async (event) => {
   }
 });
 $('#btn-logout').addEventListener('click', async () => {
-  try { await api('/api/admin/logout', { method: 'POST', body: '{}' }); } catch { /* cookie effacé côté navigateur au prochain login */ }
+  try { await api('/api/admin/logout', { method: 'POST', body: '{}' }); } catch { /* session locale fermée */ }
   showLogin('');
 });
 $('#create-guest-form').addEventListener('submit', async (event) => {
@@ -251,9 +635,13 @@ $('#create-guest-form').addEventListener('submit', async (event) => {
       }),
     });
     $('#new-guest-name').value = '';
+    activeFilter = 'all';
+    searchText = '';
+    $('#guest-search').value = '';
+    document.querySelectorAll('[data-filter]').forEach((item) =>
+      item.classList.toggle('active', item.dataset.filter === 'all'));
     renderStats(data.stats);
     showInvitationCode(data.guest, data.invitationCode);
-    setMessage('Invité créé. Copie son code maintenant : il ne sera plus affiché.');
   } catch (error) {
     $('#create-guest-error').textContent = error.message;
   }
@@ -314,14 +702,18 @@ $('#code-form').addEventListener('submit', async (event) => {
   }
 });
 $('#btn-revoke-all').addEventListener('click', async () => {
-  if (!confirm('Révoquer tous les invités ? Toutes les sessions et invitations personnelles seront coupées.')) return;
+  if (!await askConfirm('Révoquer tous les invités ?',
+    'Toutes les sessions seront coupées. Les invités nommés resteront visibles et pourront être rétablis un par un.',
+    'Tout révoquer')) return;
   try {
     renderStats(await api('/api/admin/guests/revoke-all', { method: 'POST', body: '{}' }));
     setMessage('Tous les invités ont été révoqués.');
   } catch (error) { setMessage(error.message, true); }
 });
 $('#btn-reset-usage').addEventListener('click', async () => {
-  if (!confirm('Réinitialiser les compteurs de messages du jour ?')) return;
+  if (!await askConfirm('Réinitialiser l’usage du jour ?',
+    'Les compteurs de messages et de tokens du jour repartiront à zéro. Les quotas personnels cumulés ne sont pas effacés.',
+    'Réinitialiser')) return;
   try {
     renderStats(await api('/api/admin/usage/reset', { method: 'POST', body: '{}' }));
     setMessage('Usage du jour réinitialisé.');

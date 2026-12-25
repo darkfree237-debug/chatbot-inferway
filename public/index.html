@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v11-invites-quota">
+<meta name="cartel-ai-version" content="v12-quota-temps-reel">
 <title>Cartel AI — chat multi-modèles</title>
 <meta name="description" content="Cartel AI : chat multi-modèles, deux accès configurables, modèles chargés avec tes propres clés API.">
 <style>
@@ -20,7 +20,7 @@ svg{width:20px;height:20px;flex:0 0 auto}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .code-line{display:flex}.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px}
 </style>
-<!-- Cartel AI v11 — invités nommés, quota tokens, copie de code fidèle, barre latérale repliable, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
+<!-- Cartel AI v12 — quota tokens temps réel, copie de code fidèle, barre latérale repliable, CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
      impossible à désynchroniser par le cache ou un déploiement partiel. -->
 <style>
 /* Cartel AI — reproduction fidèle de la référence approuvée (image-900cbaab)
@@ -473,8 +473,17 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
 .guest-quota-head{display:flex;justify-content:space-between;gap:10px;font-size:13.5px}
 .guest-quota-head strong{font-size:14.5px}.guest-quota-head span{color:var(--muted);white-space:nowrap}
 .guest-quota-bar{height:8px;background:var(--panel3);border-radius:99px;overflow:hidden;margin:10px 0 8px}
-.guest-quota-bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .35s ease}
+.guest-quota-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff7a59,var(--accent));border-radius:99px;transition:width .65s cubic-bezier(.22,1,.36,1)}
 .guest-quota small{color:var(--muted);font-size:12.5px;line-height:1.5}
+.guest-quota{transition:border-color .3s ease,transform .3s ease}
+.guest-quota.quota-pulse{border-color:rgba(229,72,77,.65);transform:translateY(-1px)}
+.guest-quota-live{display:inline-flex;align-items:center;gap:6px;color:var(--ok);font-size:11.5px;font-weight:700}
+.guest-quota-live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(61,214,140,.45);animation:quota-live 1.8s ease-out infinite}
+@keyframes quota-live{70%{box-shadow:0 0 0 7px rgba(61,214,140,0)}100%{box-shadow:0 0 0 0 rgba(61,214,140,0)}}
+#guest-quota-top{display:none;align-items:center;gap:8px;pointer-events:auto;background:rgba(17,20,29,.88);border:1px solid var(--line);border-radius:999px;padding:7px 11px;font-size:12.5px;font-weight:700;backdrop-filter:blur(10px)}
+body.guest-mode #guest-quota-top{display:inline-flex}
+#guest-quota-top small{color:var(--muted);font-weight:600}
+@media(max-width:640px){#guest-quota-top{padding:6px 9px;font-size:11.5px}#guest-quota-top small{display:none}}
 #guest-login{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;
   background:rgba(7,9,15,.92);backdrop-filter:blur(8px)}
 .guest-login-card{width:min(460px,100%);background:var(--panel);border:1px solid var(--line);
@@ -524,7 +533,7 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
         <span class="chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg></span>
       </div>
       <section id="guest-quota" class="guest-quota" hidden aria-label="Quota de tokens">
-        <div class="guest-quota-head"><strong>Quota tokens</strong><span id="guest-quota-percent">0 %</span></div>
+        <div class="guest-quota-head"><strong>Quota tokens</strong><span class="guest-quota-live"><i></i>En direct</span><span id="guest-quota-percent">0 %</span></div>
         <div class="guest-quota-bar" aria-hidden="true"><i id="guest-quota-fill"></i></div>
         <small id="guest-quota-text">Chargement du quota…</small>
       </section>
@@ -542,6 +551,7 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
     <header id="topbar">
       <button id="btn-open-sidebar" class="icon-btn" aria-label="Afficher ou masquer la barre latérale" aria-controls="sidebar" aria-expanded="true" title="Barre latérale (Ctrl+B)"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
       <span id="conv-title-top" class="conv-title-top"></span>
+      <span id="guest-quota-top" hidden aria-label="Quota de tokens restant"><span id="guest-quota-top-value">Quota…</span><small>restants</small></span>
       <div class="top-actions">
         <button id="btn-conv-settings" class="icon-btn round" title="Prompt système et paramètres de cette conversation" aria-label="Paramètres de la conversation">···</button>
         <button id="btn-toggle-side" class="icon-btn round" title="Afficher ou masquer le chat latéral" aria-label="Chat latéral"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg></button>
@@ -736,6 +746,6 @@ body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!impor
   </form>
 </div>
 
-<script src="/app.js?v=11"></script>
+<script src="/app.js?v=12"></script>
 </body>
 </html>
