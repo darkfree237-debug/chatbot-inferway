@@ -2,16 +2,15 @@
 /* Cartel AI — serveur Node natif, zéro dépendance.
    Écoute 0.0.0.0:$PORT (Altare App Hosting / local).
 
-   Deux accès, deux chemins réseau :
-   - Cartel Standard : le navigateur appelle directement le service, qui
-     autorise CORS. La clé ne transite pas par ce serveur.
-   - Cartel Pro : le service n'autorise pas les appels navigateur (CORS
-     absent) et sa documentation demande des appels depuis un serveur.
-     Ce serveur expose donc un proxy strictement limité, même origine :
-     POST /api/proxy/models et POST /api/proxy/chat, relais uniquement vers
-     les deux endpoints fixes du service. La clé de l'utilisateur transite
-     en mémoire le temps de la requête : jamais stockée, jamais journalisée,
-     jamais renvoyée dans une erreur, jamais écrite sur disque.
+   Blindage v13 : le navigateur ne parle qu'à cette origine. Les deux accès
+   propriétaire (Cartel Standard et Cartel Pro) passent par le proxy même
+   origine strictement limité POST /api/proxy/models et POST /api/proxy/chat,
+   relais uniquement vers des endpoints amont fixes connus du seul serveur.
+   La clé du propriétaire transite en mémoire le temps de la requête :
+   jamais stockée, jamais journalisée, jamais renvoyée dans une erreur,
+   jamais écrite sur disque. Le catalogue, les identifiants publics de
+   modèles et les erreurs servis au navigateur sont neutres ; le mapping
+   vers les identifiants amont réels reste côté serveur.
 
    Mode invité (/invite) et dashboard admin (/admin) : secrets uniquement
    via variables d'environnement CARTEL_*, sessions hashées, limites et
@@ -41,15 +40,17 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-// CSP : le navigateur n'appelle directement que le premier service, en plus
-// de cette origine (le second accès passe par le proxy même origine).
+// CSP : le navigateur ne peut appeler que cette origine, sans exception.
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://api.inferway.ai",
+  "connect-src 'self'",
+  "worker-src 'none'",
+  "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -83,12 +84,315 @@ function sendJsonError(res, code, message, errCode, extra) {
     Object.assign({ 'Cache-Control': 'no-store' }, extra || {}));
 }
 
-/* ---------------- Proxy Cartel Pro (strictement limité) ---------------- */
-// Endpoints amont fixes, jamais construits depuis l'entrée utilisateur.
-const PRO_UPSTREAM = {
-  models: new URL('https://api.rev9.top/v1/models'),
-  chat: new URL('https://api.rev9.top/v1/chat/completions'),
-};
+/* ---------------- Catalogue neutre et mapping serveur ----------------
+   Les identifiants amont réels, les domaines et les marques ne vivent que
+   dans ce fichier serveur, jamais servi au navigateur. Le navigateur ne
+   reçoit que des identifiants publics « cartel/… » et des libellés neutres.
+   Liste Standard vérifiée le 2026-12-24 (repli si l'amont est indisponible
+   après authentification) ; prix USD par million de tokens [entrée, sortie]. */
+const BRAND_WORDS = ['inferway', 'rev9'];
+const STANDARD_CATALOG = [
+  ['inferway/qwen3.8-max', 'qwen', '1M', 1, 1, 2.00, 6.00],
+  ['qwen/qwen4-35b-a3b', 'qwen', '262K', 1, 1, 0.15, 0.60],
+  ['qwen/qwen4-35b-a3b-uncensored', 'qwen', '262K', 1, 0, 0.15, 0.60],
+  ['claude/claude-fable-5', 'claude', '1M', 1, 1, 10.00, 50.00],
+  ['claude/claude-opus-4.8', 'claude', '1M', 1, 1, 5.00, 25.00],
+  ['claude/claude-sonnet-5', 'claude', '1M', 1, 1, 3.00, 15.00],
+  ['claude/claude-opus-4.7', 'claude', '1M', 1, 1, 5.00, 25.00],
+  ['claude/claude-opus-4.6', 'claude', '1M', 1, 1, 5.00, 25.00],
+  ['claude/claude-sonnet-4.6', 'claude', '1M', 1, 1, 3.00, 15.00],
+  ['deepseek/deepseek-v4-pro', 'deepseek', '1M', 0, 1, 0.435, 0.87],
+  ['deepseek/deepseek-v4.1-flash', 'deepseek', '1M', 1, 1, 0.14, 0.28],
+  ['deepseek/deepseek-v4-flash', 'deepseek', '1M', 0, 0, 0.14, 0.28],
+  ['muse/muse-spark-1.1', 'muse', '1M', 1, 1, 1.25, 4.25],
+  ['minimax/minimax-m3', 'minimax', '1M', 1, 1, 0.30, 1.20],
+  ['minimax/minimax-m2.7', 'minimax', '205K', 0, 1, 0.30, 1.20],
+  ['kimi/kimi-k3', 'kimi', '1M', 1, 1, 3.00, 15.00],
+  ['kimi/kimi-k2.7-code', 'kimi', '262K', 1, 1, 0.95, 4.00],
+  ['openai/gpt-5.6-sol', 'openai', '1.05M', 1, 1, 5.00, 30.00],
+  ['openai/gpt-5.6-terra', 'openai', '1.05M', 1, 1, 2.50, 15.00],
+  ['openai/gpt-5.6-luna', 'openai', '1.05M', 1, 1, 1.00, 6.00],
+  ['openai/gpt-5.5', 'openai', '1.05M', 1, 1, 5.00, 30.00],
+  ['openai/gpt-5.4', 'openai', '1.05M', 1, 1, 2.50, 15.00],
+  ['xiaomi/mimo-v2.5-pro', 'xiaomi', '1M', 0, 0, 0.435, 0.87],
+  ['xiaomi/mimo-v2.5', 'xiaomi', '1M', 1, 0, 0.14, 0.28],
+  ['z-ai/glm-5.2', 'z-ai', '1M', 0, 1, 1.40, 4.40],
+  ['z-ai/glm-5.1', 'z-ai', '203K', 0, 1, 1.40, 4.40],
+  ['z-ai/glm-5', 'z-ai', '203K', 0, 1, 1.00, 3.20],
+  ['z-ai/glm-4.7', 'z-ai', '203K', 0, 1, 0.60, 2.20],
+].map(([id, family, ctx, vision, reasoning, priceIn, priceOut]) => ({
+  id, family, ctx, vision: !!vision, reasoning: !!reasoning, priceIn, priceOut,
+  free: id === 'qwen/qwen4-35b-a3b' || id === 'qwen/qwen4-35b-a3b-uncensored',
+}));
+const STANDARD_BY_UPSTREAM_ID = new Map(STANDARD_CATALOG.map((m) => [m.id, m]));
+// Mapping dynamique des modèles lus en direct (surtout Cartel Pro) :
+// clé = accès + empreinte de la clé (jamais la clé) + identifiant public.
+const modelMappingCache = new Map();
+const MODEL_MAPPING_TTL_MS = 30 * 60 * 1000;
+
+function containsBrand(value) {
+  const text = String(value || '').toLowerCase();
+  return BRAND_WORDS.some((word) => text.includes(word));
+}
+function modelSlug(upstreamId) {
+  const tail = String(upstreamId || '').split('/').filter(Boolean).pop() || 'modele';
+  const slug = tail.toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return slug || 'modele';
+}
+function publicModelIds(upstreamIds) {
+  const bases = new Map();
+  for (const id of upstreamIds) {
+    const base = 'cartel/' + modelSlug(id);
+    if (!bases.has(base)) bases.set(base, new Set());
+    bases.get(base).add(id);
+  }
+  const result = new Map();
+  for (const id of upstreamIds) {
+    const base = 'cartel/' + modelSlug(id);
+    if (bases.get(base).size <= 1) {
+      result.set(id, base);
+    } else {
+      const suffix = crypto.createHash('sha256').update(id).digest('hex').slice(0, 6);
+      result.set(id, base + '-' + suffix);
+    }
+  }
+  return result;
+}
+function publicModelId(upstreamId) {
+  return publicModelIds([upstreamId]).get(upstreamId);
+}
+const STANDARD_BY_PUBLIC_ID = new Map(
+  [...publicModelIds(STANDARD_CATALOG.map((m) => m.id)).entries()]
+    .map(([upstreamId, publicId]) => [publicId, upstreamId]));
+function cleanFamily(value, upstreamId, access) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw && !containsBrand(raw) && /^[a-z0-9][a-z0-9._-]{0,40}$/.test(raw)) return raw;
+  const head = String(upstreamId || '').split('/')[0].toLowerCase();
+  if (head && head !== String(upstreamId).toLowerCase() && !containsBrand(head) &&
+      /^[a-z0-9][a-z0-9._-]{0,40}$/.test(head)) return head;
+  return access === 'pro' ? 'Cartel Pro' : 'Cartel Standard';
+}
+function numOrNull(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return null;
+}
+function pickNum(obj, keys) {
+  if (!obj || typeof obj !== 'object') return null;
+  for (const key of keys) {
+    const value = numOrNull(obj[key]);
+    if (value != null) return value;
+  }
+  return null;
+}
+function fmtCtx(value) {
+  const n = numOrNull(value);
+  if (n == null) return typeof value === 'string' && value.length <= 12 ? value : '';
+  if (n >= 1e6) return (Math.round(n / 1e5) / 10).toString().replace('.', ',') + 'M';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'K';
+  return String(n);
+}
+function publicModelSummary(raw, access, publicId) {
+  const upstreamId = typeof raw === 'string' ? raw : String((raw && raw.id) || '');
+  const known = access === 'standard' ? STANDARD_BY_UPSTREAM_ID.get(upstreamId) : null;
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const pricing = source.pricing && typeof source.pricing === 'object' ? source.pricing : {};
+  const priceIn = pickNum(source, ['price_in_per_million', 'input_price_per_million',
+      'prompt_price_per_million', 'priceInPerMillion', 'inputPricePerMillion'])
+    ?? pickNum(pricing, ['input_per_million', 'prompt_per_million', 'in_per_million'])
+    ?? (known ? known.priceIn : null);
+  const priceOut = pickNum(source, ['price_out_per_million', 'output_price_per_million',
+      'completion_price_per_million', 'priceOutPerMillion', 'outputPricePerMillion'])
+    ?? pickNum(pricing, ['output_per_million', 'completion_per_million', 'out_per_million'])
+    ?? (known ? known.priceOut : null);
+  const modalities = Array.isArray(source.input_modalities) ? source.input_modalities
+    : (source.architecture && Array.isArray(source.architecture.input_modalities)
+      ? source.architecture.input_modalities
+      : (Array.isArray(source.modalities) ? source.modalities : null));
+  let vision = known ? known.vision : null;
+  if (source.vision === true || source.supports_vision === true) vision = true;
+  else if (modalities) vision = modalities.some((x) => /image|vision/i.test(String(x)));
+  const caps = Array.isArray(source.capabilities) ? source.capabilities.map(String) : null;
+  let reasoning = known ? known.reasoning : null;
+  if (source.reasoning === true || source.supports_reasoning === true) reasoning = true;
+  else if (caps) reasoning = caps.some((x) => /reason/i.test(x));
+  const ctxRaw = source.context_length ?? source.context_window ??
+    source.max_context_tokens ?? source.max_context ?? source.ctx ?? source.context;
+  const id = publicId || publicModelId(upstreamId);
+  return {
+    id,
+    label: id.slice('cartel/'.length),
+    family: known ? known.family : cleanFamily(source.owned_by, upstreamId, access),
+    ctx: fmtCtx(ctxRaw) || (known ? known.ctx : ''),
+    vision,
+    reasoning,
+    priceIn,
+    priceOut,
+    free: source.free === true || (known ? known.free : false) ||
+      (priceIn === 0 && priceOut === 0),
+  };
+}
+function keyFingerprint(key) {
+  return crypto.createHash('sha256').update(String(key || '')).digest('hex').slice(0, 16);
+}
+function rememberModelMappings(access, key, upstreamIds) {
+  const ids = publicModelIds(upstreamIds);
+  const now = Date.now();
+  for (const [upstreamId, publicId] of ids) {
+    modelMappingCache.set(access + ':' + keyFingerprint(key) + ':' + publicId,
+      { upstreamId, expiresAt: now + MODEL_MAPPING_TTL_MS });
+  }
+  if (modelMappingCache.size > 5000) {
+    for (const [cacheKey, entry] of modelMappingCache) {
+      if (entry.expiresAt <= now) modelMappingCache.delete(cacheKey);
+    }
+  }
+  return ids;
+}
+function resolvePublicModel(access, key, publicId) {
+  const id = String(publicId || '');
+  if (access === 'standard' && STANDARD_BY_PUBLIC_ID.has(id)) {
+    return STANDARD_BY_PUBLIC_ID.get(id);
+  }
+  const entry = modelMappingCache.get(access + ':' + keyFingerprint(key) + ':' + id);
+  if (entry && entry.expiresAt > Date.now()) return entry.upstreamId;
+  return null;
+}
+function scrubPublicText(text, key) {
+  let out = String(text == null ? '' : text);
+  if (key) out = out.split(key).join('[clé masquée]');
+  out = out.replace(/https?:\/\/api\.(?:inferway\.ai|rev9\.top)[^\s"')]+/gi, 'Cartel AI');
+  out = out.replace(/\b(?:inferway|rev9)\b/gi, 'Cartel AI');
+  out = out.replace(/\b(?:sk-[A-Za-z0-9_-]{4,}|mgw_[A-Za-z0-9_-]{4,})/g, '[clé masquée]');
+  return out;
+}
+function neutralUpstreamError(status) {
+  if (status === 400) return [400, 'Requête invalide : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.', 'upstream_bad_request'];
+  if (status === 401) return [401, 'Clé API invalide ou inconnue. Vérifie ta clé puis réessaie.', 'upstream_unauthorized'];
+  if (status === 402) return [402, 'Solde ou crédit insuffisant pour cette demande. Vérifie ton compte ou change de modèle.', 'upstream_payment_required'];
+  if (status === 403) return [403, 'Modèle non activé pour cette clé. Choisis un modèle dans la liste de ton compte, puis réessaie.', 'upstream_forbidden'];
+  if (status === 404) return [404, 'Modèle introuvable. Recharge la liste des modèles puis réessaie.', 'upstream_not_found'];
+  if (status === 413) return [413, 'Requête trop volumineuse. Raccourcis la conversation ou l’image puis réessaie.', 'upstream_too_large'];
+  if (status === 429) return [429, 'Limite atteinte pour le moment. Attends un peu puis réessaie, ou change de modèle.', 'upstream_rate_limited'];
+  if (status === 504) return [504, 'Délai dépassé côté service. Réessaie, ou choisis un modèle plus rapide.', 'upstream_timeout'];
+  return [502, 'Service indisponible pour le moment. Réessaie dans un moment ou change de modèle.', 'upstream_error'];
+}
+function sendNeutralUpstreamError(res, status) {
+  const [code, message, errCode] = neutralUpstreamError(status);
+  return sendJsonError(res, code, message, errCode,
+    status === 429 ? { 'Retry-After': '60' } : {});
+}
+// Nettoie les métadonnées d'une réponse amont avant relais : identifiant
+// public, aucun champ fournisseur, aucune erreur amont brute. Le contenu
+// de la réponse du modèle (delta/message) n'est pas modifié.
+function sanitizeUpstreamPayload(payload, publicId, key) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const clean = Array.isArray(payload) ? [] : {};
+  for (const [field, value] of Object.entries(payload)) {
+    if (['provider', 'owned_by', 'system_fingerprint', 'upstream'].includes(field)) continue;
+    if (field === 'model' && typeof value === 'string') {
+      clean.model = publicId || publicModelId(value);
+    } else if (field === 'error' && value && typeof value === 'object') {
+      clean.error = {
+        message: scrubPublicText(value.message || 'Service indisponible.', key).slice(0, 300),
+        code: 'upstream_error',
+      };
+    } else if (Array.isArray(value)) {
+      clean[field] = value.map((item) =>
+        item && typeof item === 'object' ? sanitizeUpstreamPayload(item, publicId, key) : item);
+    } else if (value && typeof value === 'object' &&
+        !['delta', 'message', 'usage'].includes(field)) {
+      clean[field] = sanitizeUpstreamPayload(value, publicId, key);
+    } else {
+      clean[field] = value;
+    }
+  }
+  return clean;
+}
+// Relais nettoyé d'une réponse amont 2xx (streaming SSE ou JSON), avec
+// lecture des payloads pour l'appelant (usage invité) avant envoi.
+function relayUpstreamResponse(req, res, upstreamRes, options) {
+  const opts = options || {};
+  const upType = String(upstreamRes.headers['content-type'] || '').toLowerCase();
+  if (upType.includes('text/event-stream')) {
+    res.writeHead(200, Object.assign({}, securityHeaders(), {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    }));
+    let pending = '';
+    const decoder = new TextDecoder();
+    const emitLine = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) {
+        if (trimmed) res.write(scrubPublicText(line, opts.key) + '\n');
+        return;
+      }
+      const data = trimmed.slice(5).trim();
+      if (!data || data === '[DONE]') { res.write('data: [DONE]\n\n'); return; }
+      try {
+        const parsed = JSON.parse(data);
+        if (opts.onPayload) opts.onPayload(parsed);
+        const clean = sanitizeUpstreamPayload(parsed, opts.publicId, opts.key);
+        res.write('data: ' + JSON.stringify(clean) + '\n\n');
+      } catch {
+        res.write('data: ' + scrubPublicText(data, opts.key) + '\n\n');
+      }
+    };
+    upstreamRes.on('data', (chunk) => {
+      pending += decoder.decode(chunk, { stream: true });
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop() || '';
+      for (const line of lines) emitLine(line);
+    });
+    upstreamRes.on('end', () => {
+      pending += decoder.decode();
+      if (pending.trim()) emitLine(pending);
+      if (opts.onEnd) opts.onEnd();
+      if (!res.destroyed && !res.writableEnded) res.end();
+    });
+    upstreamRes.on('error', () => {
+      if (opts.onError) opts.onError();
+      res.destroy();
+    });
+    return;
+  }
+  const chunks = [];
+  let size = 0;
+  upstreamRes.on('data', (chunk) => {
+    size += chunk.length;
+    if (size <= 4 * 1024 * 1024) chunks.push(chunk);
+  });
+  upstreamRes.on('end', () => {
+    const rawText = Buffer.concat(chunks).toString('utf8');
+    let text = rawText;
+    try {
+      const parsed = JSON.parse(rawText);
+      if (opts.onPayload) opts.onPayload(parsed);
+      text = JSON.stringify(sanitizeUpstreamPayload(parsed, opts.publicId, opts.key));
+    } catch {
+      text = scrubPublicText(rawText, opts.key);
+    }
+    if (opts.onEnd) opts.onEnd();
+    send(res, 200, text,
+      upType.includes('application/json')
+        ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+      { 'Cache-Control': 'no-store' });
+  });
+  upstreamRes.on('error', () => {
+    if (opts.onError) opts.onError();
+    if (!res.headersSent) sendNeutralUpstreamError(res, 502);
+  });
+}
+
+/* ---------------- Proxy propriétaire (strictement limité) ---------------- */
+// Endpoints amont fixes, jamais construits depuis l'entrée utilisateur :
+// voir upstreamUrl() plus bas, seul endroit qui connaît les domaines.
 const PROXY_MAX_BODY = 2 * 1024 * 1024; // aligné sur la limite documentée : 2 Mo
 const PROXY_MAX_MESSAGES = 256;         // limite documentée
 const PROXY_RATE_LIMIT = 120;           // aligné sur la limite documentée : 120 req/min
@@ -201,13 +505,28 @@ function readBody(req, limit) {
   });
 }
 
-// Retire toute occurrence exacte de la clé d'un texte d'erreur amont.
-function scrubKey(text, key) {
-  if (!key || !text) return text;
-  return text.split(key).join('[clé masquée]');
+function sanitizeOwnerPayload(payload, upstreamModel) {
+  const messages = validateGuestMessages(payload.messages);
+  if (!messages) return null;
+  const clean = {
+    model: upstreamModel,
+    messages,
+    stream: payload.stream !== false,
+  };
+  if (clean.stream) clean.stream_options = { include_usage: true };
+  if (typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
+    clean.temperature = Math.min(2, Math.max(0, payload.temperature));
+  }
+  if (Number.isInteger(payload.max_tokens) && payload.max_tokens > 0) {
+    clean.max_tokens = Math.min(payload.max_tokens, 200000);
+  }
+  if (['low', 'medium', 'high'].includes(payload.reasoning_effort)) {
+    clean.reasoning_effort = payload.reasoning_effort;
+  }
+  return clean;
 }
 
-function handleProxy(req, res, kind) {
+async function handleProxy(req, res, kind) {
   if (req.method !== 'POST') {
     req.resume();
     return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
@@ -229,102 +548,114 @@ function handleProxy(req, res, kind) {
   }
   const key = match[1];
   const ctype = String(req.headers['content-type'] || '').toLowerCase();
-  if (kind === 'chat' && !ctype.startsWith('application/json')) {
+  if (!ctype.startsWith('application/json')) {
     req.resume();
     return sendJsonError(res, 400, 'Corps JSON requis.', 'bad_request');
   }
-
-  readBody(req, PROXY_MAX_BODY).then((body) => {
-    let upstreamBody = null;
-    if (kind === 'chat') {
-      let payload;
-      try { payload = JSON.parse(body.toString('utf8')); } catch {
-        return sendJsonError(res, 400, 'JSON invalide.', 'bad_request');
-      }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
-          typeof payload.model !== 'string' || !payload.model.trim() ||
-          payload.model.length > 200 ||
-          !Array.isArray(payload.messages) ||
-          payload.messages.length < 1 || payload.messages.length > PROXY_MAX_MESSAGES) {
-        return sendJsonError(res, 400, 'Requête invalide : modèle et messages requis.', 'bad_request');
-      }
-      // Re-sérialisation de l'objet parsé : rien d'autre ne part en amont.
-      upstreamBody = Buffer.from(JSON.stringify(payload), 'utf8');
-    }
-
-    const target = PRO_UPSTREAM[kind];
-    const upstreamReq = https.request({
-      protocol: target.protocol,
-      hostname: target.hostname,
-      port: target.port || 443,
-      path: target.pathname,
-      method: kind === 'models' ? 'GET' : 'POST',
-      headers: Object.assign(
-        { Authorization: 'Bearer ' + key, Accept: 'application/json, text/event-stream' },
-        upstreamBody ? {
-          'Content-Type': 'application/json',
-          'Content-Length': upstreamBody.length,
-        } : {}),
-      // Aucune redirection n'est suivie : https.request ne les suit pas, et
-      // une réponse 3xx amont est transmise telle quelle, sans relais.
-    }, (upstreamRes) => {
-      const status = upstreamRes.statusCode || 502;
-      const upType = String(upstreamRes.headers['content-type'] || '').toLowerCase();
-      const isStream = status >= 200 && status < 300 && upType.includes('text/event-stream');
-      if (isStream) {
-        res.writeHead(status, Object.assign({}, securityHeaders(), {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Accel-Buffering': 'no',
-        }));
-        upstreamRes.pipe(res);
-        upstreamRes.on('error', () => res.destroy());
-        return;
-      }
-      // Réponse non-streaming (modèles, chat complet, erreurs) : bornée,
-      // clé expurgée, en-têtes nettoyés.
-      const chunks = [];
-      let size = 0;
-      upstreamRes.on('data', (chunk) => {
-        size += chunk.length;
-        if (size <= 4 * 1024 * 1024) chunks.push(chunk);
-      });
-      upstreamRes.on('end', () => {
-        const text = scrubKey(Buffer.concat(chunks).toString('utf8'), key);
-        const type = upType.includes('application/json')
-          ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
-        send(res, status, text, type, { 'Cache-Control': 'no-store' });
-      });
-      upstreamRes.on('error', () => {
-        sendJsonError(res, 502, 'Service indisponible, réessaie dans un moment.', 'upstream_error');
-      });
-    });
-
-    const timeoutMs = kind === 'models' ? 30000 : 180000;
-    upstreamReq.setTimeout(timeoutMs, () => {
-      upstreamReq.destroy(new Error('upstream-timeout'));
-    });
-    upstreamReq.on('error', (err) => {
-      if (res.headersSent) { res.destroy(); return; }
-      if (err && err.message === 'upstream-timeout') {
-        sendJsonError(res, 504, 'Délai dépassé côté service, réessaie.', 'upstream_timeout');
-      } else {
-        sendJsonError(res, 502, 'Service indisponible, réessaie dans un moment.', 'upstream_error');
-      }
-    });
-    req.on('aborted', () => upstreamReq.destroy());
-    res.on('close', () => { if (!res.writableEnded) upstreamReq.destroy(); });
-
-    if (upstreamBody) upstreamReq.write(upstreamBody);
-    upstreamReq.end();
-  }).catch((err) => {
+  let body;
+  try {
+    body = await readBody(req, PROXY_MAX_BODY);
+  } catch (err) {
     if (err && err.code === 'too-big') {
       return sendJsonError(res, 413, 'Requête trop volumineuse (limite 2 Mo).', 'too_large');
     }
-    if (!res.headersSent) {
-      sendJsonError(res, 400, 'Requête illisible.', 'bad_request');
+    return sendJsonError(res, 400, 'Requête illisible.', 'bad_request');
+  }
+  let payload;
+  try { payload = JSON.parse(body.toString('utf8') || '{}'); } catch {
+    return sendJsonError(res, 400, 'JSON invalide.', 'bad_request');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return sendJsonError(res, 400, 'Requête invalide.', 'bad_request');
+  }
+  // Accès neutre uniquement ; absent = compatibilité ancien client (Pro).
+  const access = payload.access == null ? 'pro' : payload.access;
+  if (access !== 'standard' && access !== 'pro') {
+    return sendJsonError(res, 400, 'Accès invalide.', 'bad_request');
+  }
+
+  if (kind === 'models') {
+    let rawModels;
+    try {
+      rawModels = await fetchUpstreamModelsRaw(access, key);
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      // Repli catalogue Standard uniquement sur indisponibilité amont,
+      // jamais sur clé refusée : un visiteur sans clé valide ne reçoit
+      // pas le catalogue.
+      if (access === 'standard' && ![400, 401, 402, 403, 404, 429].includes(status)) {
+        const ids = rememberModelMappings(access, key,
+          STANDARD_CATALOG.map((m) => m.id));
+        return sendJson(res, 200, {
+          data: STANDARD_CATALOG.map((m) => publicModelSummary(m, access, ids.get(m.id))),
+          source: 'fallback',
+        }, { 'Cache-Control': 'no-store' });
+      }
+      return sendNeutralUpstreamError(res, status);
     }
+    const upstreamIds = rawModels
+      .map((m) => m && typeof m.id === 'string' ? m.id : '')
+      .filter(Boolean);
+    const ids = rememberModelMappings(access, key, upstreamIds);
+    const seen = new Set();
+    const data = [];
+    for (const raw of rawModels) {
+      if (!raw || typeof raw.id !== 'string' || seen.has(raw.id)) continue;
+      seen.add(raw.id);
+      data.push(publicModelSummary(raw, access, ids.get(raw.id)));
+    }
+    return sendJson(res, 200, { data, source: 'live' },
+      { 'Cache-Control': 'no-store' });
+  }
+
+  // Chat : identifiant public résolu côté serveur, jamais relayé tel quel.
+  if (typeof payload.model !== 'string' || !payload.model.trim() ||
+      payload.model.length > 200 ||
+      !Array.isArray(payload.messages) ||
+      payload.messages.length < 1 || payload.messages.length > PROXY_MAX_MESSAGES) {
+    return sendJsonError(res, 400, 'Requête invalide : modèle et messages requis.', 'bad_request');
+  }
+  const publicId = payload.model.trim();
+  let upstreamModel = resolvePublicModel(access, key, publicId);
+  if (!upstreamModel) {
+    // Conversation existante ou serveur redémarré : on reconstruit le
+    // mapping depuis la liste du compte, avec la clé du propriétaire.
+    try {
+      const rawModels = await fetchUpstreamModelsRaw(access, key);
+      rememberModelMappings(access, key,
+        rawModels.map((m) => m && typeof m.id === 'string' ? m.id : '').filter(Boolean));
+      upstreamModel = resolvePublicModel(access, key, publicId);
+    } catch (err) {
+      return sendNeutralUpstreamError(res, err && err.status ? err.status : 502);
+    }
+  }
+  if (!upstreamModel) {
+    return sendJsonError(res, 400,
+      'Modèle inconnu pour cet accès. Recharge la liste des modèles puis réessaie.',
+      'unknown_model');
+  }
+  const cleanPayload = sanitizeOwnerPayload(payload, upstreamModel);
+  if (!cleanPayload) {
+    return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
+  }
+  const upstreamReq = requestUpstreamWithKey(access, 'chat', key, cleanPayload,
+    (upstreamRes) => {
+      const status = upstreamRes.statusCode || 502;
+      if (status < 200 || status >= 300) {
+        upstreamRes.resume();
+        upstreamRes.on('end', () => sendNeutralUpstreamError(res, status));
+        upstreamRes.on('error', () => sendNeutralUpstreamError(res, 502));
+        return;
+      }
+      relayUpstreamResponse(req, res, upstreamRes, { key, publicId });
+    });
+  upstreamReq.on('error', (err) => {
+    if (res.headersSent) { res.destroy(); return; }
+    sendNeutralUpstreamError(res,
+      err && err.message === 'upstream-timeout' ? 504 : 502);
   });
+  req.on('aborted', () => upstreamReq.destroy());
+  res.on('close', () => { if (!res.writableEnded) upstreamReq.destroy(); });
 }
 
 
@@ -360,7 +691,6 @@ const DEFAULT_SETTINGS = {
   allowedAccess: { standard: true, pro: false },
   allowedModels: ['qwen/qwen4-35b-a3b-uncensored'],
 };
-const BRAND_WORDS = ['inferway', 'rev9'];
 let activeGenerations = 0;
 const activeGuestGenerations = new Set(); // une génération à la fois par invité
 const adminEventClients = new Set();
@@ -374,20 +704,6 @@ function todayKey() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Douala', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
-}
-function containsBrand(value) {
-  const text = String(value || '').toLowerCase();
-  return BRAND_WORDS.some((word) => text.includes(word));
-}
-function scrubSecretsAndBrands(text) {
-  let out = String(text == null ? '' : text);
-  for (const secret of [ENV.standardKey, ENV.proKey, ENV.adminPassword,
-    ENV.sessionSecret, ENV.guestCode]) {
-    if (secret) out = out.split(secret).join('[masqué]');
-  }
-  out = out.replace(/https?:\/\/api\.(?:inferway\.ai|rev9\.top)[^\s"')]+/gi, 'Cartel AI');
-  out = out.replace(/\b(?:inferway|rev9)\b/gi, 'Cartel AI');
-  return out;
 }
 function intInRange(value, min, max, label) {
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -429,7 +745,10 @@ function sanitizeSettings(input) {
   let models = merged.allowedModels;
   if (typeof models === 'string') models = models.split(/\r?\n/);
   if (!Array.isArray(models)) throw new Error('La liste des modèles autorisés est invalide.');
-  models = [...new Set(models.map((m) => String(m || '').trim()).filter(Boolean))];
+  models = [...new Set(models.map((m) => String(m || '').trim()).filter(Boolean)
+    // Le dashboard affiche les identifiants publics neutres des modèles
+    // Standard connus : ils sont reconvertis ici, côté serveur.
+    .map((m) => STANDARD_BY_PUBLIC_ID.get(m) || m))];
   if (!models.length || models.length > 100) {
     throw new Error('Indique entre 1 et 100 modèles autorisés, un par ligne.');
   }
@@ -754,15 +1073,50 @@ function configBooleans() {
     dataReady: !state.dataError,
   };
 }
-function publicGuestSettings() {
+// Vue invité minimisée : uniquement ce qui concerne cet invité. Aucune
+// limite globale, aucune configuration serveur, aucun réglage des autres.
+function guestSelfSummary(guest) {
+  if (!guest) return null;
+  const named = guest.kind === 'named';
   return {
-    guestEnabled: state.settings.guestEnabled,
-    sharedCodeEnabled: state.settings.sharedCodeEnabled,
-    allowedAccess: clone(state.settings.allowedAccess),
-    allowedModels: state.settings.allowedModels.slice(),
-    maxOutputTokens: state.settings.maxOutputTokens,
-    dailyPerGuest: state.settings.dailyPerGuest,
-    sessionDays: state.settings.sessionDays,
+    kind: named ? 'named' : 'shared',
+    name: named ? guest.name : null,
+    tokenQuota: named ? guest.tokenQuota : null,
+    tokensUsed: named ? guest.tokensUsed : null,
+    estimatedTokensUsed: named ? (guest.estimatedTokensUsed || 0) : null,
+    tokensRemaining: guestTokenRemaining(guest),
+    tokenQuotaPercent: named && guest.tokenQuota
+      ? Math.min(100, Math.round((guest.tokensUsed / guest.tokenQuota) * 1000) / 10)
+      : null,
+    tokensToday: named && guest.usage.date === todayKey()
+      ? Math.max(0, Number(guest.usage.tokens) || 0) : 0,
+    messagesToday: guest.usage.date === todayKey() ? guest.usage.count : 0,
+  };
+}
+function authorizedGuestModels() {
+  const ids = publicModelIds(state.settings.allowedModels);
+  const models = [];
+  for (const access of ['standard', 'pro']) {
+    if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
+    for (const upstreamId of state.settings.allowedModels) {
+      models.push(Object.assign(
+        publicModelSummary(upstreamId, access, ids.get(upstreamId)), { access }));
+    }
+  }
+  return models;
+}
+function guestSessionPayload(guest) {
+  if (!guest) {
+    return {
+      authenticated: false,
+      available: Boolean(guestReady() && state.settings.guestEnabled),
+    };
+  }
+  return {
+    authenticated: true,
+    available: Boolean(state.settings.guestEnabled),
+    guest: guestSelfSummary(guest),
+    models: authorizedGuestModels(),
   };
 }
 function guestSummary(guest) {
@@ -823,7 +1177,10 @@ function statsPayload() {
     totalTokenQuota: guests.reduce((sum, g) => sum + (g.tokenQuota || 0), 0),
     totalTokensUsed: guests.reduce((sum, g) => sum + (g.tokensUsed || 0), 0),
     totalTokensRemaining: guests.reduce((sum, g) => sum + (g.tokensRemaining || 0), 0),
-    settings: clone(state.settings),
+    settings: Object.assign(clone(state.settings), {
+      allowedModels: state.settings.allowedModels.map((id) =>
+        STANDARD_BY_UPSTREAM_ID.has(id) ? publicModelId(id) : id),
+    }),
     guests,
     config: configBooleans(),
   };
@@ -853,12 +1210,7 @@ function scheduleAdminNotify() {
   if (adminNotifyTimer.unref) adminNotifyTimer.unref();
 }
 function guestEventPayload(guest) {
-  return {
-    authenticated: Boolean(guest),
-    enabled: state.settings.guestEnabled,
-    guest: guest ? guestSummary(guest) : null,
-    settings: publicGuestSettings(),
-  };
+  return guestSessionPayload(guest);
 }
 function notifyGuest(guest, eventName) {
   if (!guest) return;
@@ -877,7 +1229,7 @@ function closeGuestEvents(guestId, eventName) {
   const clients = guestEventClients.get(guestId);
   if (!clients) return;
   const payload = 'event: ' + (eventName || 'revoked') + '\ndata: ' +
-    JSON.stringify({ authenticated: false, enabled: state.settings.guestEnabled }) + '\n\n';
+    JSON.stringify({ authenticated: false, available: false }) + '\n\n';
   for (const client of clients) {
     try { client.write(payload); client.end(); } catch { /* déjà fermé */ }
   }
@@ -926,9 +1278,8 @@ function upstreamUrl(access, kind) {
 function upstreamKey(access) {
   return access === 'pro' ? ENV.proKey : ENV.standardKey;
 }
-function requestUpstream(access, kind, payload, callback) {
+function requestUpstreamWithKey(access, kind, key, payload, callback) {
   const target = upstreamUrl(access, kind);
-  const key = upstreamKey(access);
   const body = payload ? Buffer.from(JSON.stringify(payload), 'utf8') : null;
   const transport = target.protocol === 'http:' ? http : https;
   const upstreamReq = transport.request({
@@ -940,6 +1291,8 @@ function requestUpstream(access, kind, payload, callback) {
     headers: Object.assign(
       { Authorization: 'Bearer ' + key, Accept: 'application/json, text/event-stream' },
       body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {}),
+    // Aucune redirection n'est suivie : une réponse 3xx amont est traitée
+    // comme une erreur neutre, sans relais vers une autre destination.
   }, callback);
   upstreamReq.setTimeout(kind === 'models' ? 30000 : 180000, () => {
     upstreamReq.destroy(new Error('upstream-timeout'));
@@ -948,9 +1301,12 @@ function requestUpstream(access, kind, payload, callback) {
   upstreamReq.end();
   return upstreamReq;
 }
-function fetchUpstreamModels(access) {
+function requestUpstream(access, kind, payload, callback) {
+  return requestUpstreamWithKey(access, kind, upstreamKey(access), payload, callback);
+}
+function fetchUpstreamModelsRaw(access, key) {
   return new Promise((resolve, reject) => {
-    const req = requestUpstream(access, 'models', null, (upstreamRes) => {
+    const req = requestUpstreamWithKey(access, 'models', key, null, (upstreamRes) => {
       const chunks = [];
       let size = 0;
       upstreamRes.on('data', (chunk) => {
@@ -970,13 +1326,22 @@ function fetchUpstreamModels(access) {
           const raw = Array.isArray(data) ? data
             : (Array.isArray(data.data) ? data.data
               : (Array.isArray(data.models) ? data.models : []));
-          resolve(raw.map((m) => m && typeof m.id === 'string' ? m.id : '')
-            .filter(Boolean));
-        } catch { reject(new Error('upstream-models-json')); }
+          resolve(raw.filter((m) => m && typeof m.id === 'string' && m.id));
+        } catch {
+          const err = new Error('upstream-models-json');
+          err.status = 502;
+          reject(err);
+        }
       });
-      upstreamRes.on('error', reject);
+      upstreamRes.on('error', (err) => {
+        if (!err.status) err.status = 502;
+        reject(err);
+      });
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!err.status) err.status = err.message === 'upstream-timeout' ? 504 : 502;
+      reject(err);
+    });
   });
 }
 function requireGuest(req, res) {
@@ -1044,13 +1409,7 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
     }
     const guest = guestReady() ? guestFromRequest(req) : null;
-    return sendJson(res, 200, {
-      authenticated: Boolean(guest),
-      configured: guestReady(),
-      enabled: state.settings.guestEnabled,
-      guest: guest ? guestSummary(guest) : null,
-      settings: publicGuestSettings(),
-    });
+    return sendJson(res, 200, guestSessionPayload(guest));
   }
 
   if (pathname === '/api/guest/login') {
@@ -1097,11 +1456,7 @@ async function handleGuest(req, res, pathname) {
           namedGuest.lastSeenAt = Date.now();
           try { saveState(); } catch { /* session déjà valide en mémoire */ }
           notifyAdmin();
-          return sendJson(res, 200, {
-            authenticated: true,
-            guest: guestSummary(namedGuest),
-            settings: publicGuestSettings(),
-          });
+          return sendJson(res, 200, guestSessionPayload(namedGuest));
         }
         recordLoginFailure(req, 'guest');
         return sendJsonError(res, 403,
@@ -1135,11 +1490,8 @@ async function handleGuest(req, res, pathname) {
       }
       const value = namedGuest.id + '.' + token;
       notifyAdmin();
-      return sendJson(res, 200, {
-        authenticated: true,
-        guest: guestSummary(namedGuest),
-        settings: publicGuestSettings(),
-      }, { 'Set-Cookie': cookieHeader(GUEST_COOKIE,
+      return sendJson(res, 200, guestSessionPayload(namedGuest),
+        { 'Set-Cookie': cookieHeader(GUEST_COOKIE,
         value + '.' + signValue(value), state.settings.sessionDays * 24 * 60 * 60) });
     }
 
@@ -1204,11 +1556,8 @@ async function handleGuest(req, res, pathname) {
       try { saveState(); } catch { /* session déjà valide en mémoire */ }
     }
     notifyAdmin();
-    return sendJson(res, 200, {
-      authenticated: true,
-      guest: guestSummary(guest),
-      settings: publicGuestSettings(),
-    }, setCookie ? { 'Set-Cookie': setCookie } : {});
+    return sendJson(res, 200, guestSessionPayload(guest),
+      setCookie ? { 'Set-Cookie': setCookie } : {});
   }
 
   if (pathname === '/api/guest/logout') {
@@ -1284,12 +1633,7 @@ async function handleGuest(req, res, pathname) {
       try { saveState(); } catch { /* présence conservée en mémoire */ }
     }
     notifyAdmin();
-    return sendJson(res, 200, {
-      authenticated: true,
-      enabled: state.settings.guestEnabled,
-      guest: guestSummary(guest),
-      settings: publicGuestSettings(),
-    });
+    return sendJson(res, 200, guestSessionPayload(guest));
   }
 
   if (pathname === '/api/guest/models') {
@@ -1303,17 +1647,20 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
     }
     guest.lastSeenAt = Date.now();
-    const accesses = {};
+    const publicIds = publicModelIds(state.settings.allowedModels);
+    const accesses = { standard: [], pro: [] };
     const data = [];
     let lastError = null;
     for (const access of ['standard', 'pro']) {
-      accesses[access] = [];
       if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
       try {
-        const ids = await fetchUpstreamModels(access);
-        accesses[access] = ids.filter((id) =>
-          state.settings.allowedModels.includes(id) && !containsBrand(id));
-        for (const id of accesses[access]) data.push({ id, access });
+        const rawModels = await fetchUpstreamModelsRaw(access, upstreamKey(access));
+        for (const raw of rawModels) {
+          if (!state.settings.allowedModels.includes(raw.id)) continue;
+          const summary = publicModelSummary(raw, access, publicIds.get(raw.id));
+          accesses[access].push(summary);
+          data.push(Object.assign({}, summary, { access }));
+        }
       } catch (err) { lastError = err; }
     }
     if (!data.length && lastError) {
@@ -1322,12 +1669,7 @@ async function handleGuest(req, res, pathname) {
         'upstream_error');
     }
     notifyAdmin();
-    return sendJson(res, 200, {
-      data,
-      accesses,
-      allowedAccess: clone(state.settings.allowedAccess),
-      allowedModels: state.settings.allowedModels.slice(),
-    });
+    return sendJson(res, 200, { data, accesses });
   }
 
   if (pathname === '/api/guest/chat') {
@@ -1354,9 +1696,20 @@ async function handleGuest(req, res, pathname) {
     if (!upstreamKey(access)) {
       return sendJsonError(res, 503, 'Cet accès invité n’est pas configuré côté serveur.', 'guest_access_not_configured');
     }
-    if (typeof body.model !== 'string' || !state.settings.allowedModels.includes(body.model)) {
+    // Le navigateur envoie l'identifiant public neutre ; l'identifiant
+    // amont réel est résolu ici, dans la liste autorisée par l'admin.
+    // L'ancien identifiant amont reste accepté en entrée (jamais renvoyé)
+    // pour ne pas casser une session ouverte avant la v13.
+    const guestPublicIds = publicModelIds(state.settings.allowedModels);
+    const guestUpstreamModel = typeof body.model === 'string'
+      ? (state.settings.allowedModels.find(
+          (id) => guestPublicIds.get(id) === body.model) ||
+        (state.settings.allowedModels.includes(body.model) ? body.model : null))
+      : null;
+    if (!guestUpstreamModel) {
       return sendJsonError(res, 403, 'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
     }
+    const guestPublicModel = guestPublicIds.get(guestUpstreamModel);
     const messages = validateGuestMessages(body.messages);
     if (!messages) {
       return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
@@ -1390,7 +1743,7 @@ async function handleGuest(req, res, pathname) {
     }
     const requestedTokens = Number(body.max_tokens);
     const payload = {
-      model: body.model,
+      model: guestUpstreamModel,
       messages,
       stream: body.stream !== false,
       // Le plafond de sortie est aussi borné par le restant du quota.
@@ -1511,7 +1864,6 @@ async function handleGuest(req, res, pathname) {
 
     const upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
       const status = upstreamRes.statusCode || 502;
-      const upType = String(upstreamRes.headers['content-type'] || '').toLowerCase();
       if (status < 200 || status >= 300) {
         upstreamRes.resume();
         upstreamRes.on('end', () => {
@@ -1535,65 +1887,14 @@ async function handleGuest(req, res, pathname) {
         return;
       }
       upstreamAccepted = true;
-      if (upType.includes('text/event-stream')) {
-        res.writeHead(200, Object.assign({}, securityHeaders(), {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Accel-Buffering': 'no',
-        }));
-        // Relais en flux avec lecture des lignes SSE pour capter l'usage
-        // final sans retarder ni modifier les chunks envoyés au navigateur.
-        let pending = '';
-        const decoder = new TextDecoder();
-        const scan = (text) => {
-          pending += text;
-          const lines = pending.split(/\r?\n/);
-          pending = lines.pop() || '';
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            const data = trimmed.slice(5).trim();
-            if (!data || data === '[DONE]') continue;
-            try { notePayloadUsage(JSON.parse(data)); } catch { /* chunk non JSON ignoré */ }
-          }
-        };
-        upstreamRes.on('data', (chunk) => {
-          scan(decoder.decode(chunk, { stream: true }));
-          if (!res.destroyed) res.write(chunk);
-        });
-        upstreamRes.on('end', () => {
-          scan(decoder.decode());
-          if (pending.trim().startsWith('data:')) {
-            const data = pending.trim().slice(5).trim();
-            if (data && data !== '[DONE]') {
-              try { notePayloadUsage(JSON.parse(data)); } catch { /* ignoré */ }
-            }
-          }
-          finish(false);
-          if (!res.destroyed) res.end();
-        });
-        upstreamRes.on('error', () => { finish(false); res.destroy(); });
-        return;
-      }
-      const chunks = [];
-      let size = 0;
-      upstreamRes.on('data', (chunk) => {
-        size += chunk.length;
-        if (size <= 4 * 1024 * 1024) chunks.push(chunk);
-      });
-      upstreamRes.on('end', () => {
-        const rawText = Buffer.concat(chunks).toString('utf8');
-        try { notePayloadUsage(JSON.parse(rawText)); } catch { /* réponse non JSON */ }
-        finish(false);
-        const text = scrubSecretsAndBrands(rawText);
-        send(res, 200, text,
-          upType.includes('application/json')
-            ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
-          { 'Cache-Control': 'no-store' });
-      });
-      upstreamRes.on('error', () => {
-        finish(false);
-        sendJsonError(res, 502, 'Service de discussion indisponible pour le moment.', 'upstream_error');
+      // Relais nettoyé : usage capté pour le quota, métadonnées amont
+      // remplacées par l'identifiant public, aucun en-tête amont transmis.
+      relayUpstreamResponse(req, res, upstreamRes, {
+        key: upstreamKey(access),
+        publicId: guestPublicModel,
+        onPayload: notePayloadUsage,
+        onEnd: () => finish(false),
+        onError: () => finish(false),
       });
     });
     upstreamReq.on('error', (err) => {
@@ -2078,8 +2379,13 @@ const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     let pathname = decodeURIComponent(url.pathname);
 
-    if (pathname === '/api/proxy/models') return handleProxy(req, res, 'models');
-    if (pathname === '/api/proxy/chat') return handleProxy(req, res, 'chat');
+    if (pathname === '/api/proxy/models' || pathname === '/api/proxy/chat') {
+      return handleProxy(req, res, pathname.endsWith('/models') ? 'models' : 'chat')
+        .catch(() => {
+          if (!res.headersSent) sendJsonError(res, 500, 'Erreur serveur.', 'server_error');
+          else if (!res.writableEnded) res.destroy();
+        });
+    }
     if (pathname.startsWith('/api/proxy/')) {
       req.resume();
       return sendJsonError(res, 404, 'Introuvable.', 'not_found');
@@ -2107,9 +2413,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '1.7.0',
-        guestConfigured: guestReady(),
-        adminConfigured: ADMIN_CONFIGURED && !state.dataError,
+        version: '1.8.0',
       }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
     }
 
@@ -2118,34 +2422,35 @@ const server = http.createServer((req, res) => {
     }
     if (pathname === '/admin' || pathname === '/admin/') pathname = '/admin.html';
 
-    // Résolution sûre dans public/ (anti path traversal)
-    const filePath = path.normalize(path.join(PUBLIC_DIR, pathname));
-    if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
-      return send(res, 403, 'Accès refusé', 'text/plain; charset=utf-8');
+    // Liste blanche stricte : seuls les quatre fichiers publics de
+    // l'interface sont servis. Aucun autre fichier (serveur, données,
+    // configuration, ancien CSS) n'est accessible, aucun listing.
+    const STATIC_FILES = {
+      '/index.html': 'index.html',
+      '/app.js': 'app.js',
+      '/admin.html': 'admin.html',
+      '/admin.js': 'admin.js',
+    };
+    const staticName = STATIC_FILES[pathname];
+    if (!staticName) {
+      return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8',
+        { 'Cache-Control': 'no-store' });
     }
-
+    const filePath = path.join(PUBLIC_DIR, staticName);
     fs.stat(filePath, (err, st) => {
       if (err || !st.isFile()) {
-        // SPA fallback pour les routes inconnues sans extension
-        if (!path.extname(pathname)) {
-          return fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (e2, data) => {
-            if (e2) return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
-            send(res, 200, req.method === 'HEAD' ? '' : data, MIME['.html'],
-              { 'Cache-Control': 'no-cache' });
-          });
-        }
-        return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
+        return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8',
+          { 'Cache-Control': 'no-store' });
       }
       const ext = path.extname(filePath).toLowerCase();
-      const type = MIME[ext] || 'application/octet-stream';
-      // CSS/JS/HTML toujours revalidés : un déploiement ne doit jamais
-      // mélanger nouveau HTML et ancien CSS/JS dans le cache du navigateur.
-      const cache = (ext === '.html' || ext === '.css' || ext === '.js')
-        ? 'no-cache' : 'public, max-age=3600';
+      // Anti-cache renforcé : HTML et JS ne sont jamais conservés, pour
+      // qu'aucun ancien app.js ne survive à un déploiement chez un invité.
       res.writeHead(200, Object.assign({}, securityHeaders(), {
-        'Content-Type': type,
+        'Content-Type': MIME[ext] || 'application/octet-stream',
         'Content-Length': st.size,
-        'Cache-Control': cache,
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        Pragma: 'no-cache',
+        Expires: '0',
       }));
       if (req.method === 'HEAD') return res.end();
       fs.createReadStream(filePath).pipe(res);

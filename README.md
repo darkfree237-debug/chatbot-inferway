@@ -16,7 +16,9 @@ la même app et le même slot Altare :
 - **Dashboard admin** (`/admin`) : connexion par mot de passe, statistiques
   temps réel, gestion des invités et des limites.
 
-Aucun nom de fournisseur n’apparaît dans les surfaces invité et admin.
+Aucun nom de fournisseur n’apparaît nulle part dans ce qui est servi au
+navigateur : ni dans l’interface, ni dans le code public, ni dans les
+réponses du serveur. Le navigateur ne parle qu’à cette origine (v13).
 
 ## Variables d’environnement Altare à saisir
 
@@ -122,7 +124,7 @@ et indentation compris, prête à coller dans VS Code.
 | Générations simultanées | 1 par invité, 3 au total |
 | Durée de session invité | 30 jours |
 | Accès autorisé | Cartel Standard seulement |
-| Modèle autorisé | `qwen/qwen4-35b-a3b-uncensored` |
+| Modèle autorisé | modèle gratuit par défaut (identifiant public `cartel/qwen4-35b-a3b-uncensored`) |
 
 Le chat principal et le chat latéral invités comptent chacun comme une
 génération, et un même invité ne peut en lancer qu'une à la fois. Le plafond de tokens est forcé côté serveur, même si le
@@ -191,12 +193,21 @@ navigateur.
 
 - Une clé par accès, saisie dans l’app et stockée uniquement dans le
   navigateur (`localStorage`, clés séparées Standard / Pro).
-- Cartel Standard est appelé directement depuis le navigateur.
-- Cartel Pro passe par le proxy même origine strictement limité
-  (`POST /api/proxy/models`, `POST /api/proxy/chat`) : endpoints amont fixes,
-  même origine vérifiée, corps limité à 2 Mo, 120 requêtes/minute par IP,
-  timeouts, aucune redirection suivie. La clé propriétaire transite en
-  mémoire le temps de la requête, sans stockage ni journalisation.
+- Les deux accès passent par le proxy même origine strictement limité
+  (`POST /api/proxy/models`, `POST /api/proxy/chat`, paramètre d’accès
+  neutre `standard` ou `pro`) : endpoints amont fixes connus du seul
+  serveur, même origine vérifiée, corps limité à 2 Mo,
+  120 requêtes/minute par IP, validation des messages, timeouts, aucune
+  redirection suivie, en-têtes et erreurs amont jamais relayés tels quels.
+  La clé propriétaire transite en mémoire le temps de la requête, sans
+  stockage ni journalisation.
+- Le navigateur ne peut appeler que cette origine (CSP `connect-src 'self'`).
+  Seuls quatre fichiers publics sont servis (`index.html`, `app.js`,
+  `admin.html`, `admin.js`), en `no-store` ; aucun autre fichier, aucun
+  listing.
+- Les réponses invité sont minimisées : un invité ne voit que son nom, son
+  quota, son usage et ses modèles autorisés en libellés neutres.
+  `GET /api/health` ne renvoie que `ok`, `app` et `version`.
 
 ### Mode invité et admin
 
@@ -232,11 +243,16 @@ existe sans l’avoir confirmé dans ton compte.
 
 - Choix de l’accès dans la barre de saisie, chat principal et chat latéral
   indépendants, onglets Standard / Pro dans le sélecteur de modèles.
-- **Cartel Standard** : sélecteur rempli en direct, repli sur la liste
-  vérifiée des 28 modèles. Modèle par défaut
-  `qwen/qwen4-35b-a3b-uncensored`.
+- **Cartel Standard** : sélecteur rempli en direct depuis ton compte, via
+  le serveur ; repli temporaire côté serveur si le service est
+  indisponible. Modèle par défaut `cartel/qwen4-35b-a3b-uncensored`.
 - **Cartel Pro** : aucun catalogue inventé ; modèles lus en direct avec la
-  clé, prix et capacités seulement s’ils sont réellement retournés.
+  clé, via le serveur, prix et capacités seulement s’ils sont réellement
+  retournés.
+- Les identifiants de modèles affichés sont des identifiants publics neutres
+  (`cartel/…`) ; la correspondance avec les identifiants réels reste côté
+  serveur. Les conversations existantes sont migrées automatiquement dans
+  le navigateur, clés et historique conservés.
 - Recherche, filtres par famille, gratuit, vision et raisonnement quand les
   données les contiennent.
 
@@ -266,8 +282,7 @@ Les tests Node utilisent un amont mocké local. L’override d’URL amont
 n’existe que si `NODE_ENV=test` **et** `CARTEL_TEST_MODE=1`, et seulement vers
 `localhost` / `127.0.0.1`. Ne définis jamais ces variables en production.
 
-`GET /api/health` renvoie l’état général et des booléens de configuration,
-sans secret.
+`GET /api/health` renvoie uniquement `ok`, `app` et `version`.
 
 ## URL publique neutre à configurer sur Altare
 
@@ -295,13 +310,13 @@ push sur `main`. Avant ou juste après le déploiement de cette version :
 ## Structure
 
 ```text
-server.js                 Serveur Node natif : statique, proxy Pro, invité, admin
+server.js                 Serveur Node natif : statique, proxy propriétaire, invité, admin
 public/index.html         Interface propriétaire + invité, CSS intégral inline
 public/app.js             Logique propriétaire et invité, streaming, historique local
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 1.6.0
+package.json              npm start / npm test, version 1.8.0
 data/                     Données admin locales, ignorées par Git
 ```
 
