@@ -364,6 +364,9 @@ const BRAND_WORDS = ['inferway', 'rev9'];
 let activeGenerations = 0;
 const activeGuestGenerations = new Set(); // une génération à la fois par invité
 const adminEventClients = new Set();
+const guestEventClients = new Map(); // guestId -> Set<res>
+let lastAdminStatsSignature = '';
+let adminNotifyTimer = null;
 const loginBuckets = new Map();
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -460,11 +463,11 @@ function timingSafeTextEqual(a, b) {
 }
 function loadState() {
   const fresh = () => ({
-    version: 2,
+    version: 3,
     settings: clone(DEFAULT_SETTINGS),
     guestCodeHash: null,
     guests: [],
-    usage: { date: todayKey(), count: 0 },
+    usage: { date: todayKey(), count: 0, tokens: 0 },
   });
   let state;
   try {
@@ -485,15 +488,27 @@ function loadState() {
           const quota = Number(g.tokenQuota);
           const codeStatus = ['pending', 'used', 'revoked'].includes(g.codeStatus)
             ? g.codeStatus : (named ? 'revoked' : null);
+          // Réparation v12 : un invité nommé est toujours créé avec un
+          // quota positif. Un quota absent, nul ou invalide dans les
+          // données v11 est donc une corruption/migration incomplète,
+          // pas un choix de l'admin : on restaure le défaut dashboard
+          // (100 000) au lieu de laisser l'invité bloqué à 0. Un quota
+          // positif déjà attribué n'est jamais écrasé.
+          const repairedQuota = named && !(Number.isInteger(quota) && quota > 0);
           return {
             id: g.id,
             kind: named ? 'named' : 'shared',
             name: named ? String(g.name || 'Invité').slice(0, 60) : null,
-            tokenQuota: named && Number.isInteger(quota) && quota > 0 ? quota : null,
+            tokenQuota: named ? (repairedQuota ? 100000 : quota) : null,
+            quotaRepairedAt: repairedQuota ? Date.now() : (Number.isFinite(g.quotaRepairedAt) ? g.quotaRepairedAt : null),
+            estimatedTokensUsed: named ? Math.max(0, Math.floor(Number(g.estimatedTokensUsed) || 0)) : 0,
             tokensUsed: named ? Math.max(0, Math.floor(Number(g.tokensUsed) || 0)) : 0,
             codeHash: named && g.codeHash && typeof g.codeHash === 'object'
               ? g.codeHash : null,
             codeStatus,
+            statusBeforeRevoke: ['pending', 'used'].includes(g.statusBeforeRevoke)
+              ? g.statusBeforeRevoke : null,
+            restoredAt: Number.isFinite(g.restoredAt) ? g.restoredAt : null,
             codeCreatedAt: Number.isFinite(g.codeCreatedAt) ? g.codeCreatedAt : null,
             codeUsedAt: Number.isFinite(g.codeUsedAt) ? g.codeUsedAt : null,
             revokedAt: Number.isFinite(g.revokedAt) ? g.revokedAt : null,
@@ -504,15 +519,17 @@ function loadState() {
             expiresAt: Number.isFinite(g.expiresAt) ? g.expiresAt : null,
             usage: g.usage && typeof g.usage === 'object'
               ? { date: String(g.usage.date || todayKey()),
-                  count: Math.max(0, Number(g.usage.count) || 0) }
-              : { date: todayKey(), count: 0 },
+                  count: Math.max(0, Number(g.usage.count) || 0),
+                  tokens: Math.max(0, Number(g.usage.tokens) || 0) }
+              : { date: todayKey(), count: 0, tokens: 0 },
             totalMessages: Math.max(0, Number(g.totalMessages) || 0),
           };
         });
       }
       if (parsed.usage && typeof parsed.usage === 'object') {
         state.usage = { date: String(parsed.usage.date || todayKey()),
-          count: Math.max(0, Number(parsed.usage.count) || 0) };
+          count: Math.max(0, Number(parsed.usage.count) || 0),
+          tokens: Math.max(0, Number(parsed.usage.tokens) || 0) };
       }
     } else {
       state = fresh();
@@ -530,7 +547,7 @@ function saveState() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   const body = JSON.stringify({
-    version: 2,
+    version: 3,
     settings: state.settings,
     guestCodeHash: state.guestCodeHash,
     guests: state.guests,
@@ -555,12 +572,12 @@ function ensureUsageDate() {
   const today = todayKey();
   let changed = false;
   if (state.usage.date !== today) {
-    state.usage = { date: today, count: 0 };
+    state.usage = { date: today, count: 0, tokens: 0 };
     changed = true;
   }
   for (const guest of state.guests) {
     if (guest.usage.date !== today) {
-      guest.usage = { date: today, count: 0 };
+      guest.usage = { date: today, count: 0, tokens: 0 };
       changed = true;
     }
   }
@@ -756,13 +773,18 @@ function guestSummary(guest) {
     shortId: guest.id.slice(0, 8),
     kind: guest.kind || 'shared',
     name: guest.kind === 'named' ? guest.name : null,
-    codeStatus: guest.kind === 'named' ? guest.codeStatus : null,
+    codeStatus: guest.codeStatus || null,
     codeCreatedAt: guest.codeCreatedAt || null,
     codeUsedAt: guest.codeUsedAt || null,
     revokedAt: guest.revokedAt || null,
+    restoredAt: guest.restoredAt || null,
     activatedAt: guest.activatedAt || null,
     tokenQuota: guest.kind === 'named' ? guest.tokenQuota : null,
+    quotaRepairedAt: guest.kind === 'named' ? (guest.quotaRepairedAt || null) : null,
     tokensUsed: guest.kind === 'named' ? guest.tokensUsed : null,
+    estimatedTokensUsed: guest.kind === 'named' ? (guest.estimatedTokensUsed || 0) : null,
+    tokensToday: guest.kind === 'named' && guest.usage.date === todayKey()
+      ? Math.max(0, Number(guest.usage.tokens) || 0) : 0,
     tokensRemaining: remaining,
     tokenQuotaPercent: guest.kind === 'named' && guest.tokenQuota
       ? Math.min(100, Math.round((guest.tokensUsed / guest.tokenQuota) * 1000) / 10)
@@ -779,8 +801,12 @@ function guestSummary(guest) {
 }
 function statsPayload() {
   refreshState();
-  const guests = state.guests.map(guestSummary)
-    .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  const statusRank = (g) => g.codeStatus === 'revoked' ? 3
+    : (g.kind === 'named' && g.codeStatus === 'pending' ? 1 : 0);
+  const guests = state.guests.map(guestSummary).sort((a, b) =>
+    statusRank(a) - statusRank(b) ||
+    String(a.name || a.shortId).localeCompare(String(b.name || b.shortId), 'fr') ||
+    a.createdAt - b.createdAt);
   return {
     now: Date.now(),
     online: guests.filter((g) => g.online).length,
@@ -789,21 +815,87 @@ function statsPayload() {
     totalGuestRecords: guests.length,
     maxGuests: state.settings.maxGuests,
     messagesToday: state.usage.date === todayKey() ? state.usage.count : 0,
+    tokensToday: state.usage.date === todayKey()
+      ? Math.max(0, Number(state.usage.tokens) || 0) : 0,
+    namedGuests: guests.filter((g) => g.kind === 'named').length,
+    pendingGuests: guests.filter((g) => g.codeStatus === 'pending').length,
+    revokedGuests: guests.filter((g) => g.codeStatus === 'revoked').length,
+    totalTokenQuota: guests.reduce((sum, g) => sum + (g.tokenQuota || 0), 0),
+    totalTokensUsed: guests.reduce((sum, g) => sum + (g.tokensUsed || 0), 0),
+    totalTokensRemaining: guests.reduce((sum, g) => sum + (g.tokensRemaining || 0), 0),
     settings: clone(state.settings),
     guests,
     config: configBooleans(),
   };
 }
-function notifyAdmin() {
+function notifyAdmin(force) {
   if (!adminEventClients.size) return;
-  const payload = 'event: stats\ndata: ' + JSON.stringify(statsPayload()) + '\n\n';
+  const stats = statsPayload();
+  // Signature sans l'horloge : on ne renvoie pas tout le dashboard toutes
+  // les quelques secondes si rien n'a changé. C'était une cause directe
+  // des bugs d'actualisation (cartes reconstruites, focus perdu).
+  const signatureSource = Object.assign({}, stats);
+  delete signatureSource.now;
+  const signature = JSON.stringify(signatureSource);
+  if (!force && signature === lastAdminStatsSignature) return;
+  lastAdminStatsSignature = signature;
+  const payload = 'event: stats\ndata: ' + JSON.stringify(stats) + '\n\n';
   for (const client of adminEventClients) {
     try { client.write(payload); } catch { adminEventClients.delete(client); }
   }
 }
+function scheduleAdminNotify() {
+  if (adminNotifyTimer) return;
+  adminNotifyTimer = setTimeout(() => {
+    adminNotifyTimer = null;
+    notifyAdmin();
+  }, 120);
+  if (adminNotifyTimer.unref) adminNotifyTimer.unref();
+}
+function guestEventPayload(guest) {
+  return {
+    authenticated: Boolean(guest),
+    enabled: state.settings.guestEnabled,
+    guest: guest ? guestSummary(guest) : null,
+    settings: publicGuestSettings(),
+  };
+}
+function notifyGuest(guest, eventName) {
+  if (!guest) return;
+  const clients = guestEventClients.get(guest.id);
+  if (!clients || !clients.size) return;
+  const payload = 'event: ' + (eventName || 'guest') + '\ndata: ' +
+    JSON.stringify(guestEventPayload(guest)) + '\n\n';
+  for (const client of clients) {
+    try { client.write(payload); } catch { clients.delete(client); }
+  }
+}
+function notifyAllGuests(eventName) {
+  for (const guest of state.guests) notifyGuest(guest, eventName);
+}
+function closeGuestEvents(guestId, eventName) {
+  const clients = guestEventClients.get(guestId);
+  if (!clients) return;
+  const payload = 'event: ' + (eventName || 'revoked') + '\ndata: ' +
+    JSON.stringify({ authenticated: false, enabled: state.settings.guestEnabled }) + '\n\n';
+  for (const client of clients) {
+    try { client.write(payload); client.end(); } catch { /* déjà fermé */ }
+  }
+  guestEventClients.delete(guestId);
+}
+// Ping SSE léger + contrôle d'expiration de présence, sans reconstruire
+// l'interface si les statistiques n'ont pas réellement changé.
 setInterval(() => {
+  for (const client of adminEventClients) {
+    try { client.write(': ping\n\n'); } catch { adminEventClients.delete(client); }
+  }
+  for (const clients of guestEventClients.values()) {
+    for (const client of clients) {
+      try { client.write(': ping\n\n'); } catch { clients.delete(client); }
+    }
+  }
   if (adminEventClients.size) notifyAdmin();
-}, 5000).unref();
+}, 10000).unref();
 
 function testUpstreamBase() {
   if (process.env.CARTEL_TEST_MODE !== '1' || process.env.NODE_ENV !== 'test') return null;
@@ -1081,18 +1173,22 @@ async function handleGuest(req, res, pathname) {
         kind: 'shared',
         name: null,
         tokenQuota: null,
+        quotaRepairedAt: null,
         tokensUsed: 0,
+        estimatedTokensUsed: 0,
         codeHash: null,
         codeStatus: null,
         codeCreatedAt: null,
         codeUsedAt: null,
         revokedAt: null,
+        statusBeforeRevoke: null,
+        restoredAt: null,
         activatedAt: now,
         sessionHash: sessionHash(token),
         createdAt: now,
         lastSeenAt: now,
         expiresAt: now + state.settings.sessionDays * 24 * 60 * 60 * 1000,
-        usage: { date: todayKey(), count: 0 },
+        usage: { date: todayKey(), count: 0, tokens: 0 },
         totalMessages: 0,
       };
       state.guests.push(guest);
@@ -1140,6 +1236,33 @@ async function handleGuest(req, res, pathname) {
     }
     return sendJson(res, 200, { authenticated: false },
       { 'Set-Cookie': clearCookieHeader(GUEST_COOKIE) });
+  }
+
+  if (pathname === '/api/guest/events') {
+    if (req.method !== 'GET') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
+    }
+    const guest = requireGuest(req, res);
+    if (!guest) return;
+    res.writeHead(200, Object.assign({}, securityHeaders(), {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+      Connection: 'keep-alive',
+    }));
+    let clients = guestEventClients.get(guest.id);
+    if (!clients) { clients = new Set(); guestEventClients.set(guest.id, clients); }
+    clients.add(res);
+    res.write('retry: 3000\n');
+    res.write('event: guest\ndata: ' + JSON.stringify(guestEventPayload(guest)) + '\n\n');
+    const cleanup = () => {
+      clients.delete(res);
+      if (!clients.size) guestEventClients.delete(guest.id);
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    return;
   }
 
   if (pathname === '/api/guest/heartbeat') {
@@ -1273,6 +1396,11 @@ async function handleGuest(req, res, pathname) {
       // Le plafond de sortie est aussi borné par le restant du quota.
       // Les tokens d'entrée peuvent encore faire dépasser le quota sur la
       // génération en cours : elle se termine, puis la suivante est bloquée.
+      // Cause racine v11 : sans stream_options.include_usage, un amont
+      // OpenAI-compatible peut streamer la réponse sans aucun chunk
+      // usage. Le serveur ne décomptait alors rien et le quota utilisé
+      // restait bloqué à 0 malgré un quota correctement attribué.
+      ...(body.stream !== false ? { stream_options: { include_usage: true } } : {}),
       max_tokens: Math.max(1, Math.min(
         Number.isInteger(requestedTokens) && requestedTokens > 0
           ? requestedTokens : state.settings.maxOutputTokens,
@@ -1300,15 +1428,53 @@ async function handleGuest(req, res, pathname) {
     let finished = false;
     let upstreamAccepted = false;
     let reportedUsageTokens = 0;
-    const noteUsage = (usage) => {
-      if (!usage || typeof usage !== 'object') return;
-      const total = Number(usage.total_tokens);
-      const prompt = Number(usage.prompt_tokens);
-      const completion = Number(usage.completion_tokens);
+    let outputTextForEstimate = '';
+    const usageValue = (usage) => {
+      if (!usage || typeof usage !== 'object') return 0;
+      const total = Number(usage.total_tokens ?? usage.totalTokens ?? usage.total);
+      const prompt = Number(usage.prompt_tokens ?? usage.promptTokens ??
+        usage.input_tokens ?? usage.inputTokens);
+      const completion = Number(usage.completion_tokens ?? usage.completionTokens ??
+        usage.output_tokens ?? usage.outputTokens);
       const value = Number.isFinite(total) && total > 0 ? total
         : (Number.isFinite(prompt) ? prompt : 0) +
           (Number.isFinite(completion) ? completion : 0);
-      if (value > reportedUsageTokens) reportedUsageTokens = Math.floor(value);
+      return value > 0 ? Math.floor(value) : 0;
+    };
+    const noteUsage = (usage) => {
+      const value = usageValue(usage);
+      if (value > reportedUsageTokens) reportedUsageTokens = value;
+    };
+    const notePayloadUsage = (payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      noteUsage(payload.usage);
+      noteUsage(payload.response && payload.response.usage);
+      if (Array.isArray(payload.choices)) {
+        for (const choice of payload.choices) {
+          if (!choice) continue;
+          noteUsage(choice.usage);
+          const delta = choice.delta || choice.message || {};
+          if (typeof delta.content === 'string') outputTextForEstimate += delta.content;
+          if (typeof delta.reasoning_content === 'string') {
+            outputTextForEstimate += delta.reasoning_content;
+          }
+          if (typeof delta.reasoning === 'string') outputTextForEstimate += delta.reasoning;
+        }
+      }
+    };
+    const estimateTokens = () => {
+      const inputChars = messages.reduce((sum, message) => {
+        if (typeof message.content === 'string') return sum + message.content.length;
+        if (Array.isArray(message.content)) {
+          return sum + message.content.reduce((partSum, part) =>
+            partSum + (part && part.type === 'text' ? String(part.text || '').length : 1000), 0);
+        }
+        return sum;
+      }, 0);
+      // Estimation de secours uniquement, clairement comptabilisée à
+      // part : environ 4 caractères par token, minimum 1. Elle évite
+      // qu'un amont muet sur l'usage rende le quota inopérant.
+      return Math.max(1, Math.ceil((inputChars + outputTextForEstimate.length) / 4));
     };
     const finish = (refund) => {
       if (finished) return;
@@ -1321,10 +1487,18 @@ async function handleGuest(req, res, pathname) {
         guest.totalMessages = Math.max(0, guest.totalMessages - 1);
         state.usage.count = Math.max(0, state.usage.count - 1);
         changed = true;
-      } else if (upstreamAccepted && guest.kind === 'named' && reportedUsageTokens > 0) {
-        // Décompte une seule fois, depuis l'usage réel retourné par
-        // l'amont. Sans usage retourné, aucun token n'est inventé.
-        guest.tokensUsed = Math.max(0, guest.tokensUsed || 0) + reportedUsageTokens;
+      } else if (upstreamAccepted) {
+        const exactTokens = reportedUsageTokens;
+        const countedTokens = exactTokens > 0 ? exactTokens : estimateTokens();
+        if (guest.kind === 'named') {
+          guest.tokensUsed = Math.max(0, guest.tokensUsed || 0) + countedTokens;
+          if (!exactTokens) {
+            guest.estimatedTokensUsed =
+              Math.max(0, guest.estimatedTokensUsed || 0) + countedTokens;
+          }
+          guest.usage.tokens = Math.max(0, Number(guest.usage.tokens) || 0) + countedTokens;
+        }
+        state.usage.tokens = Math.max(0, Number(state.usage.tokens) || 0) + countedTokens;
         guest.lastSeenAt = Date.now();
         changed = true;
       }
@@ -1332,6 +1506,7 @@ async function handleGuest(req, res, pathname) {
         try { saveState(); } catch { /* compteurs conservés en mémoire */ }
       }
       notifyAdmin();
+      notifyGuest(guest, 'guest');
     };
 
     const upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
@@ -1379,7 +1554,7 @@ async function handleGuest(req, res, pathname) {
             if (!trimmed.startsWith('data:')) continue;
             const data = trimmed.slice(5).trim();
             if (!data || data === '[DONE]') continue;
-            try { noteUsage(JSON.parse(data).usage); } catch { /* chunk non JSON ignoré */ }
+            try { notePayloadUsage(JSON.parse(data)); } catch { /* chunk non JSON ignoré */ }
           }
         };
         upstreamRes.on('data', (chunk) => {
@@ -1391,7 +1566,7 @@ async function handleGuest(req, res, pathname) {
           if (pending.trim().startsWith('data:')) {
             const data = pending.trim().slice(5).trim();
             if (data && data !== '[DONE]') {
-              try { noteUsage(JSON.parse(data).usage); } catch { /* ignoré */ }
+              try { notePayloadUsage(JSON.parse(data)); } catch { /* ignoré */ }
             }
           }
           finish(false);
@@ -1408,7 +1583,7 @@ async function handleGuest(req, res, pathname) {
       });
       upstreamRes.on('end', () => {
         const rawText = Buffer.concat(chunks).toString('utf8');
-        try { noteUsage(JSON.parse(rawText).usage); } catch { /* réponse non JSON */ }
+        try { notePayloadUsage(JSON.parse(rawText)); } catch { /* réponse non JSON */ }
         finish(false);
         const text = scrubSecretsAndBrands(rawText);
         send(res, 200, text,
@@ -1521,6 +1696,7 @@ async function handleAdmin(req, res, pathname) {
       Connection: 'keep-alive',
     }));
     adminEventClients.add(res);
+    res.write('retry: 3000\n');
     res.write('event: stats\ndata: ' + JSON.stringify(statsPayload()) + '\n\n');
     req.on('close', () => adminEventClients.delete(res));
     res.on('close', () => adminEventClients.delete(res));
@@ -1535,7 +1711,7 @@ async function handleAdmin(req, res, pathname) {
     '/api/admin/usage/reset',
   ];
   const guestActionMatch =
-    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|regenerate-code|quota)$/.exec(pathname);
+    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|regenerate-code|quota|reset-tokens|disconnect)$/.exec(pathname);
   if (!mutationPaths.includes(pathname) && !guestActionMatch) {
     req.resume();
     return sendJsonError(res, 404, 'Introuvable.', 'not_found');
@@ -1567,6 +1743,7 @@ async function handleAdmin(req, res, pathname) {
       return sendJsonError(res, 500, 'Impossible d’enregistrer les réglages.', 'server_error');
     }
     notifyAdmin();
+    notifyAllGuests('guest');
     return sendJson(res, 200, statsPayload());
   }
 
@@ -1615,18 +1792,22 @@ async function handleAdmin(req, res, pathname) {
       kind: 'named',
       name,
       tokenQuota,
+      quotaRepairedAt: null,
       tokensUsed: 0,
+      estimatedTokensUsed: 0,
       codeHash: null,
       codeStatus: 'pending',
       codeCreatedAt: now,
       codeUsedAt: null,
       revokedAt: null,
+      statusBeforeRevoke: null,
+      restoredAt: null,
       activatedAt: null,
       sessionHash: null,
       createdAt: now,
       lastSeenAt: now,
       expiresAt: null,
-      usage: { date: todayKey(), count: 0 },
+      usage: { date: todayKey(), count: 0, tokens: 0 },
       totalMessages: 0,
     };
     const invitationCode = generateInvitationCode(guest);
@@ -1673,18 +1854,135 @@ async function handleAdmin(req, res, pathname) {
         return sendJsonError(res, 500, 'Impossible d’enregistrer le quota.', 'server_error');
       }
       notifyAdmin();
+      notifyGuest(guest, 'guest');
+      return sendJson(res, 200, statsPayload());
+    }
+
+    if (action === 'rename') {
+      const body = await readJson(req, res, 16 * 1024);
+      if (!body) return;
+      if (guest.kind !== 'named') {
+        return sendJsonError(res, 400, 'Seul un invité nommé peut être renommé.', 'guest_rename_not_applicable');
+      }
+      let name;
+      try { name = validateGuestName(body.name); } catch (err) {
+        return sendJsonError(res, 400, err.message, 'invalid_guest_name');
+      }
+      const previous = guest.name;
+      guest.name = name;
+      try { saveState(); } catch {
+        guest.name = previous;
+        return sendJsonError(res, 500, 'Impossible d’enregistrer le nom.', 'server_error');
+      }
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
       return sendJson(res, 200, statsPayload());
     }
 
     req.resume();
+    if (action === 'delete') {
+      const guestId = guest.id;
+      state.guests = state.guests.filter((g) => g.id !== guestId);
+      try { saveState(); } catch {
+        state.guests.push(guest);
+        return sendJsonError(res, 500, 'Impossible de supprimer l’invité.', 'server_error');
+      }
+      closeGuestEvents(guestId, 'deleted');
+      notifyAdmin();
+      return sendJson(res, 200, statsPayload());
+    }
+    if (action === 'reset-tokens') {
+      if (guest.kind !== 'named') {
+        return sendJsonError(res, 400, 'Seul un invité nommé possède un quota en tokens.', 'guest_quota_not_applicable');
+      }
+      const previous = {
+        tokensUsed: guest.tokensUsed,
+        estimatedTokensUsed: guest.estimatedTokensUsed,
+        usageTokens: guest.usage.tokens,
+      };
+      guest.tokensUsed = 0;
+      guest.estimatedTokensUsed = 0;
+      guest.usage.tokens = 0;
+      try { saveState(); } catch {
+        guest.tokensUsed = previous.tokensUsed;
+        guest.estimatedTokensUsed = previous.estimatedTokensUsed;
+        guest.usage.tokens = previous.usageTokens;
+        return sendJsonError(res, 500, 'Impossible de réinitialiser le quota.', 'server_error');
+      }
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
+      return sendJson(res, 200, statsPayload());
+    }
+    if (action === 'disconnect') {
+      guest.sessionHash = null;
+      guest.expiresAt = null;
+      try { saveState(); } catch {
+        return sendJsonError(res, 500, 'Impossible de déconnecter l’invité.', 'server_error');
+      }
+      closeGuestEvents(guest.id, 'revoked');
+      notifyAdmin();
+      return sendJson(res, 200, statsPayload());
+    }
+    if (action === 'restore') {
+      if (guest.kind !== 'named') {
+        return sendJsonError(res, 400, 'Seul un invité nommé révoqué peut être rétabli.', 'guest_restore_not_applicable');
+      }
+      if (guest.codeStatus !== 'revoked') {
+        return sendJsonError(res, 409, 'Cet invité n’est pas révoqué.', 'guest_not_revoked');
+      }
+      if (occupiedGuestCount() >= state.settings.maxGuests) {
+        return sendJsonError(res, 403,
+          'Le nombre maximum d’invités est atteint. Augmente la limite avant de rétablir cet invité.',
+          'guest_full');
+      }
+      const previous = {
+        codeHash: guest.codeHash,
+        codeStatus: guest.codeStatus,
+        statusBeforeRevoke: guest.statusBeforeRevoke,
+        codeCreatedAt: guest.codeCreatedAt,
+        codeUsedAt: guest.codeUsedAt,
+        revokedAt: guest.revokedAt,
+        restoredAt: guest.restoredAt,
+        sessionHash: guest.sessionHash,
+        expiresAt: guest.expiresAt,
+      };
+      const wasUsed = guest.statusBeforeRevoke === 'used' ||
+        (!guest.statusBeforeRevoke && Boolean(guest.codeUsedAt));
+      let invitationCode = null;
+      guest.revokedAt = null;
+      guest.restoredAt = Date.now();
+      guest.sessionHash = null;
+      guest.expiresAt = null;
+      if (wasUsed || !guest.codeHash) {
+        // La session révoquée ne peut pas être ressuscitée : on génère
+        // un nouveau code à usage unique, affiché une seule fois.
+        invitationCode = generateInvitationCode(guest);
+        guest.codeHash = hashGuestCode(invitationCode);
+        guest.codeCreatedAt = Date.now();
+        guest.codeUsedAt = null;
+      }
+      guest.codeStatus = 'pending';
+      guest.statusBeforeRevoke = null;
+      try { saveState(); } catch {
+        Object.assign(guest, previous);
+        return sendJsonError(res, 500, 'Impossible de rétablir l’invité.', 'server_error');
+      }
+      notifyAdmin();
+      return sendJson(res, 200, {
+        guest: guestSummary(guest),
+        invitationCode,
+        stats: statsPayload(),
+      });
+    }
     if (action === 'regenerate-code') {
       if (guest.kind !== 'named') {
         return sendJsonError(res, 400,
           'Seul un invité nommé possède un code personnel.', 'guest_invitation_not_applicable');
       }
-      if (guest.codeStatus === 'used') {
+      if (guest.codeStatus === 'used' && guest.sessionHash &&
+          guest.expiresAt && guest.expiresAt > Date.now()) {
         return sendJsonError(res, 409,
-          'Ce code a déjà été utilisé. Révoque l’invité puis régénère un code pour le reconnecter.',
+          'Cet invité est encore connecté. Déconnecte-le ou révoque-le avant de régénérer un code.',
           'guest_invitation_already_used');
       }
       const previous = {
@@ -1693,6 +1991,8 @@ async function handleAdmin(req, res, pathname) {
         codeCreatedAt: guest.codeCreatedAt,
         codeUsedAt: guest.codeUsedAt,
         revokedAt: guest.revokedAt,
+        statusBeforeRevoke: guest.statusBeforeRevoke,
+        restoredAt: guest.restoredAt,
         sessionHash: guest.sessionHash,
         expiresAt: guest.expiresAt,
       };
@@ -1702,6 +2002,7 @@ async function handleAdmin(req, res, pathname) {
       guest.codeCreatedAt = Date.now();
       guest.codeUsedAt = null;
       guest.revokedAt = null;
+      guest.statusBeforeRevoke = null;
       guest.sessionHash = null;
       guest.expiresAt = null;
       try { saveState(); } catch {
@@ -1716,33 +2017,35 @@ async function handleAdmin(req, res, pathname) {
       });
     }
 
-    // Révocation : session coupée immédiatement. Un invité nommé reste
-    // visible avec son quota et son historique, code marqué révoqué.
-    if (guest.kind === 'named') {
-      guest.codeStatus = 'revoked';
-      guest.revokedAt = Date.now();
-      guest.sessionHash = null;
-      guest.expiresAt = null;
-    } else {
-      state.guests = state.guests.filter((g) => g.id !== id);
+    // Révocation : session coupée immédiatement. L'enregistrement reste
+    // visible, clairement marqué, rétablissable (nommé) ou supprimable.
+    if (guest.kind === 'named' && guest.codeStatus !== 'revoked') {
+      guest.statusBeforeRevoke = guest.codeStatus;
     }
+    guest.codeStatus = 'revoked';
+    guest.revokedAt = Date.now();
+    guest.sessionHash = null;
+    guest.expiresAt = null;
     try { saveState(); } catch {
       return sendJsonError(res, 500, 'Impossible d’enregistrer la révocation.', 'server_error');
     }
+    closeGuestEvents(guest.id, 'revoked');
     notifyAdmin();
     return sendJson(res, 200, statsPayload());
   }
 
   req.resume();
   if (pathname === '/api/admin/guests/revoke-all') {
-    state.guests = state.guests.filter((guest) => guest.kind === 'named')
-      .map((guest) => {
-        guest.codeStatus = 'revoked';
-        guest.revokedAt = Date.now();
-        guest.sessionHash = null;
-        guest.expiresAt = null;
-        return guest;
-      });
+    for (const guest of state.guests) {
+      if (guest.kind === 'named' && guest.codeStatus !== 'revoked') {
+        guest.statusBeforeRevoke = guest.codeStatus;
+      }
+      guest.codeStatus = 'revoked';
+      guest.revokedAt = Date.now();
+      guest.sessionHash = null;
+      guest.expiresAt = null;
+      closeGuestEvents(guest.id, 'revoked');
+    }
     try { saveState(); } catch {
       return sendJsonError(res, 500, 'Impossible d’enregistrer la révocation.', 'server_error');
     }
@@ -1752,11 +2055,16 @@ async function handleAdmin(req, res, pathname) {
   if (pathname === '/api/admin/usage/reset') {
     ensureUsageDate();
     state.usage.count = 0;
-    for (const guest of state.guests) guest.usage.count = 0;
+    state.usage.tokens = 0;
+    for (const guest of state.guests) {
+      guest.usage.count = 0;
+      guest.usage.tokens = 0;
+    }
     try { saveState(); } catch {
       return sendJsonError(res, 500, 'Impossible d’enregistrer la réinitialisation.', 'server_error');
     }
     notifyAdmin();
+    notifyAllGuests('guest');
     return sendJson(res, 200, statsPayload());
   }
   return sendJsonError(res, 404, 'Introuvable.', 'not_found');
@@ -1799,7 +2107,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '1.6.0',
+        version: '1.7.0',
         guestConfigured: guestReady(),
         adminConfigured: ADMIN_CONFIGURED && !state.dataError,
       }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });

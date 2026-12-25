@@ -61,23 +61,40 @@ ni aucun secret ne sont écrits dans les données ou les logs.
   code est refusé sur un autre appareil ; l'appareil connecté garde sa
   session cookie signée.
 - Si le code est perdu **avant usage**, régénère-le depuis le dashboard :
-  l'ancien code cesse immédiatement de fonctionner. Après usage, révoque
-  d'abord l'invité si tu dois lui générer un nouveau code.
+  l'ancien code cesse immédiatement de fonctionner. Après usage, déconnecte
+  ou révoque d'abord l'invité si tu dois lui générer un nouveau code.
 - Le quota est décompté depuis l'usage réel retourné par le service, en
-  streaming comme en non-streaming. L'invité voit en permanence tokens
-  utilisés, quota, restant et jauge dans sa barre latérale ; l'affichage se
-  met à jour après chaque réponse.
+  streaming comme en non-streaming. En streaming, le serveur demande
+  explicitement le chunk final d'usage (`stream_options.include_usage`) :
+  sans cette demande, certains services ne renvoient aucun usage et le
+  compteur restait bloqué à 0, bug corrigé en v12. L'invité voit en
+  permanence tokens utilisés, quota, restant et jauge dans sa barre latérale
+  et dans une pastille en haut de l'écran ; l'affichage se met à jour en
+  direct après chaque réponse et dès que le quota est modifié dans le
+  dashboard, sans rechargement.
 - Le plafond de sortie d'une génération est borné par le restant. Les tokens
   d'entrée peuvent néanmoins faire dépasser le quota sur la génération en
   cours : elle se termine proprement, puis la génération suivante est
-  bloquée avec un message clair. Si le service ne retourne aucun usage,
-  aucun token n'est inventé ni décompté.
+  bloquée avec un message clair. Si le service ne retourne toujours aucun
+  usage malgré la demande explicite, une estimation prudente
+  (environ 4 caractères par token, entrée et sortie) est décomptée et
+  comptabilisée à part comme « estimée » dans le dashboard et chez
+  l'invité, pour que le quota ne reste jamais figé à 0.
 - Tu peux modifier le quota à tout moment, y compris sous l'usage déjà
   consommé : le restant devient alors zéro et les générations sont bloquées.
 - Révoquer un invité nommé coupe sa session immédiatement et marque son
   invitation révoquée, tout en conservant nom, quota et historique dans le
-  dashboard. Sa déconnexion volontaire invalide seulement sa session ; son
-  code reste consommé.
+  dashboard. Il peut ensuite être **rétabli** (quota et historique conservés ;
+  même code si celui-ci était encore en attente, nouveau code à usage unique
+  affiché une fois si l'ancien avait déjà été utilisé) ou **supprimé
+  définitivement** avec confirmation. Renommage, modification du quota avec
+  ajouts rapides, réinitialisation de l'usage tokens et déconnexion forcée
+  sont aussi disponibles par invité. Sa déconnexion volontaire invalide
+  seulement sa session ; son code reste consommé.
+- Migration v12 : un invité nommé dont le quota stocké serait absent, nul ou
+  invalide (données v11) est réparé au quota par défaut du dashboard
+  (100 000 tokens) au premier démarrage, sans jamais écraser un quota
+  positif déjà attribué.
 - Les limites de messages par jour, globale et de concurrence continuent de
   s'appliquer en plus du quota en tokens.
 
@@ -119,18 +136,26 @@ réservés.
 
 ## Dashboard admin
 
-Le dashboard affiche en temps réel, via SSE avec repli en interrogation toutes
-les 5 secondes :
+Le dashboard refondu (v12) affiche en temps réel, via SSE avec repli en
+interrogation toutes les 5 secondes et reconnexion automatique, sans
+reconstruire la liste à chaque événement : les cartes sont mises à jour en
+place, donc recherche, filtres, édition en cours et défilement ne sautent
+plus. Un indicateur « En direct » et l'heure de dernière actualisation sont
+affichés en permanence.
 
 - personnes en ligne maintenant (heartbeat invité toutes les ~15 secondes,
   en ligne si activité il y a moins de 45 secondes) ;
 - générations invitées en cours ;
-- appareils enregistrés / maximum ;
-- messages invités du jour ;
-- liste des invités : nom, état du code (en attente, utilisé, révoqué),
-  quota/utilisation/restant en tokens, première et dernière activité, état
-  en ligne, messages du jour et total, modification du quota, régénération
-  avant usage et révocation individuelle.
+- places utilisées / maximum, révoqués conservés dans l'historique ;
+- messages et tokens invités du jour, quota restant total ;
+- recherche et filtres : tous, actifs, en attente, en ligne, révoqués ;
+- cartes invités animées : nom, état du code (en attente, utilisé, révoqué),
+  quota/utilisation/restant avec jauge animée, part estimée éventuelle,
+  messages et tokens du jour et au total, première et dernière activité,
+  état en ligne et génération en cours ;
+- gestion complète par invité : modifier nom et quota, ajouts rapides,
+  réinitialiser l'usage tokens, régénérer le code, déconnecter, révoquer,
+  rétablir, supprimer définitivement avec confirmation.
 
 Tu peux y modifier immédiatement : activation/coupure de l’accès invité,
 activation du code commun, nombre maximum de personnes/appareils, limites quotidiennes par invité et
@@ -144,11 +169,12 @@ navigateur.
 
 ## Révocation et rotation
 
-- **Un invité** : bouton « Révoquer » dans la liste. Pour un invité nommé,
-  session et code sont coupés, quota et historique restent visibles.
+- **Un invité** : bouton « Révoquer » sur sa carte. Pour un invité nommé,
+  session et code sont coupés, quota et historique restent visibles, puis
+  « Rétablir » ou « Supprimer » depuis le filtre Révoqués.
 - **Tout le monde** : « Révoquer tous les invités ». Sessions coupées et
-  invitations personnelles marquées révoquées ; il faudra régénérer les
-  codes personnels pour reconnecter ces invités.
+  invitations personnelles marquées révoquées ; chaque invité peut ensuite
+  être rétabli individuellement.
 - **Code fuité** : change le code dans le dashboard, puis révoque tous les
   invités. Changer le code seul bloque les nouvelles connexions avec l’ancien
   code, mais ne coupe pas les sessions déjà ouvertes.
