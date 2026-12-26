@@ -15,6 +15,7 @@ const FAKE = {
   newGuestCode: 'new-guest-code-456',
   standardKey: 'fake-standard-key-SECRET-123',
   proKey: 'fake-pro-key-SECRET-456',
+  maxKey: 'fake-max-key-SECRET-789',
 };
 const ALL_RESPONSE_TEXT = [];
 
@@ -35,12 +36,12 @@ function startMockUpstream(captured) {
         if (auth.includes('bad-key')) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message:
-            'inferway rev9 https://api.inferway.ai/v1 https://api.rev9.top/v1 sk-fakeleak123 mgw_fakeleak123' } }));
+            'inferway rev9 sybil https://api.inferway.ai/v1 https://api.rev9.top/v1 https://api.hub.sybil.com/v1 sk-fakeleak123 mgw_fakeleak123' } }));
           return;
         }
         if (auth.includes('down-key')) {
           res.writeHead(503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message: 'inferway down api.rev9.top' } }));
+          res.end(JSON.stringify({ error: { message: 'inferway down api.rev9.top api.hub.sybil.com sybil' } }));
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -52,12 +53,27 @@ function startMockUpstream(captured) {
             { id: 'pro-model', owned_by: 'rev9' },
             { id: 'error-model', owned_by: 'rev9' },
             { id: 'no-usage-model', owned_by: 'inferway' },
+            { id: 'zai-org/GLM-5.3-Flash', owned_by: 'sybil' },
+            { id: 'Qwen/Qwen3-8B', owned_by: 'sybil' },
+            { id: 'error-402-model', owned_by: 'sybil' },
+            { id: 'error-404-model', owned_by: 'sybil' },
+            { id: 'error-429-model', owned_by: 'sybil' },
+            { id: 'error-503-model', owned_by: 'sybil' },
           ],
         }));
         return;
       }
       if (req.url === '/v1/chat/completions') {
         const payload = JSON.parse(body || '{}');
+        const statusModel = /^error-(402|404|429|503)-model$/.exec(payload.model || '');
+        if (statusModel) {
+          res.writeHead(Number(statusModel[1]), {
+            'Content-Type': 'application/json', 'Retry-After': '17',
+          });
+          res.end(JSON.stringify({ error: { message:
+            'sybil inferway rev9 https://api.hub.sybil.com/v1 Bearer fakeleak123456' } }));
+          return;
+        }
         if (payload.model === 'error-model') {
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message:
@@ -200,7 +216,7 @@ test('mode invité + dashboard admin, amont mocké', async () => {
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.8.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.9.0' });
 
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
@@ -456,7 +472,7 @@ test('mode invité + dashboard admin, amont mocké', async () => {
   for (const secret of Object.values(FAKE)) {
     assert.ok(!joined.includes(secret), 'secret présent dans une réponse');
   }
-  assert.ok(!/inferway|rev9|sk-fakeleak|mgw_fakeleak/i.test(joined),
+  assert.ok(!/inferway|rev9|sybil|sk-fakeleak|mgw_fakeleak/i.test(joined),
     'marque ou domaine fournisseur présent dans une réponse');
 });
 
@@ -466,7 +482,7 @@ test('sans configuration env : propriétaire OK, invité/admin fermés', async (
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.8.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.9.0' });
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
     assert.match(r.text, /Cartel AI/);
@@ -801,13 +817,18 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
   }
 });
 
-test('v13 interface : blindage, copie exacte, quota temps réel, barre repliable, dashboard stable', () => {
+test('v14 interface : blindage, copie exacte, quota temps réel, barre repliable, dashboard stable, accès Max', () => {
   const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
   const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  assert.match(index, /v13-blindage/);
-  assert.match(index, /\/app\.js\?v=13/);
+  assert.match(index, /v14-max/);
+  assert.match(index, /\/app\.js\?v=14/);
+  assert.match(index, /data-provider-tab="max"/);
+  assert.match(index, /id="max-key-input"/);
+  assert.match(index, /<option value="max">Max<\/option>/);
+  assert.match(appJs, /cartel_max_api_key/);
+  assert.match(appJs, /Cartel Max/);
   assert.match(index, /id="guest-quota"/);
   assert.match(index, /body\.sidebar-collapsed #sidebar/);
   assert.match(appJs, /data-copy-source/);
@@ -819,8 +840,11 @@ test('v13 interface : blindage, copie exacte, quota temps réel, barre repliable
   assert.match(appJs, /renderGuestQuota/);
   assert.ok(!appJs.includes("code ? code.textContent : ''"),
     'ancien bouton Copier basé sur le texte rendu encore présent');
-  assert.match(adminHtml, /v13-blindage/);
-  assert.match(adminHtml, /\/admin\.js\?v=13/);
+  assert.match(adminHtml, /v14-max/);
+  assert.match(adminHtml, /\/admin\.js\?v=14/);
+  assert.match(adminHtml, /id="set-access-max"/);
+  assert.match(adminHtml, /id="set-models-max"/);
+  assert.match(adminJs, /allowedModelsMax/);
   assert.match(adminHtml, /id="create-guest-form"/);
   assert.match(adminHtml, /id="invitation-code-panel"/);
   assert.match(adminHtml, /id="set-shared-code-enabled"/);
@@ -1095,12 +1119,12 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
   const ownerStd = { Authorization: 'Bearer owner-standard-key-123' };
   const ownerPro = { Authorization: 'Bearer owner-pro-key-456' };
   const clean = (text) => assert.ok(
-    !/inferway|rev9|sk-fakeleak|mgw_fakeleak|api\.inferway|api\.rev9/i.test(text),
+    !/inferway|rev9|sybil|sk-fakeleak|mgw_fakeleak|fakeleak123456|api\.inferway|api\.rev9/i.test(text),
     'fuite fournisseur dans : ' + text.slice(0, 200));
   try {
     // Health minimisé, CSP même origine, statique en liste blanche.
     let r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.8.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.9.0' });
     assert.match(r.headers.get('content-security-policy'), /connect-src 'self'(;|$)/);
     for (const pathname of ['/server.js', '/package.json', '/README.md',
       '/styles.css', '/data/cartel-admin.json', '/.env', '/public/app.js',
@@ -1109,7 +1133,7 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
       assert.equal(r.status, 404, pathname);
       clean(r.text);
     }
-    r = await request(app, null, '/app.js?v=13');
+    r = await request(app, null, '/app.js?v=14');
     assert.equal(r.status, 200);
     assert.match(r.headers.get('cache-control'), /no-store/);
     clean(r.text);
@@ -1196,7 +1220,7 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
       method: 'POST', headers: { Authorization: 'Bearer down-key-123456' },
       body: { access: 'pro' },
     });
-    assert.equal(r.status, 502, r.text);
+    assert.equal(r.status, 503, r.text);
     clean(r.text);
 
     // Anti-abus proxy : méthode, origine, accès, modèle, messages.
@@ -1255,14 +1279,14 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
   }
 });
 
-test('v13 code public : zéro marque, zéro domaine, zéro catalogue client', () => {
+test('v14 code public : zéro marque, zéro domaine, zéro catalogue client', () => {
   const files = ['public/index.html', 'public/app.js', 'public/admin.html',
     'public/admin.js', 'public/styles.css', 'README.md'];
   for (const file of files) {
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    assert.ok(!/inferway|rev9|publicText/i.test(text), file + ' contient une marque');
+    assert.ok(!/inferway|rev9|sybil|publicText/i.test(text), file + ' contient une marque');
     assert.ok(!/sk-[…a-z0-9]|mgw_/i.test(text), file + ' contient un préfixe de clé');
-    assert.ok(!/api\.[a-z0-9-]+\.(ai|top)/i.test(text), file + ' contient un domaine API');
+    assert.ok(!/api\.[a-z0-9.-]+\.(ai|top|com)/i.test(text), file + ' contient un domaine API');
   }
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   assert.ok(!appJs.includes('FALLBACK_MODELS'), 'catalogue encore côté client');
@@ -1275,4 +1299,200 @@ test('v13 code public : zéro marque, zéro domaine, zéro catalogue client', ()
   assert.match(serverJs, /connect-src 'self'/);
   assert.ok(!serverJs.includes("connect-src 'self' https://"),
     'CSP autorise encore un domaine externe');
+});
+
+test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration', async () => {
+  const captured = [];
+  const mock = await startMockUpstream(captured);
+  const mockPort = mock.address().port;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-v14-test-'));
+  // Données v13 : réglages sans accès max ni liste Max, à migrer sans perte.
+  fs.writeFileSync(path.join(dataDir, 'cartel-admin.json'), JSON.stringify({
+    version: 3,
+    settings: {
+      guestEnabled: true, sharedCodeEnabled: true, maxGuests: 10,
+      dailyPerGuest: 30, dailyGlobal: 200, maxOutputTokens: 2048,
+      maxConcurrent: 3, sessionDays: 30,
+      allowedAccess: { standard: true, pro: false },
+      allowedModels: ['qwen/qwen4-35b-a3b-uncensored'],
+    },
+    guestCodeHash: null, guests: [],
+    usage: { date: '2026-12-26', count: 0, tokens: 0 },
+  }));
+  const app = await startApp({
+    CARTEL_DATA_DIR: dataDir,
+    CARTEL_TEST_MODE: '1',
+    CARTEL_TEST_UPSTREAM_URL: 'http://127.0.0.1:' + mockPort + '/v1',
+    CARTEL_ADMIN_PASSWORD: FAKE.adminPassword,
+    CARTEL_SESSION_SECRET: FAKE.sessionSecret,
+    CARTEL_GUEST_CODE: FAKE.guestCode,
+    CARTEL_STANDARD_API_KEY: FAKE.standardKey,
+    CARTEL_PRO_API_KEY: FAKE.proKey,
+    CARTEL_MAX_API_KEY: FAKE.maxKey,
+  });
+  const ownerMax = { Authorization: 'Bearer owner-max-key-789' };
+  const clean = (text) => assert.ok(
+    !/inferway|rev9|sybil|fakeleak|api\.hub|zai-org\/|Qwen\/Qwen3-8B/i.test(text),
+    'fuite fournisseur dans : ' + text.slice(0, 200));
+  try {
+    // Migration : max désactivé par défaut, modèle Max par défaut présent.
+    const admin = makeClient();
+    let r = await request(app, admin, '/api/admin/login', {
+      method: 'POST', body: { password: FAKE.adminPassword },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.config.maxKeyPresent, true);
+    r = await request(app, admin, '/api/admin/stats');
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.deepEqual(r.json.settings.allowedAccess,
+      { standard: true, pro: false, max: false });
+    assert.deepEqual(r.json.settings.allowedModelsMax, ['cartel/glm-5.3-flash']);
+
+    // Modèles Max en direct via proxy : publics, gratuits, contexte connu.
+    r = await request(app, null, '/api/proxy/models', {
+      method: 'POST', headers: ownerMax, body: { access: 'max' },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.equal(r.json.source, 'live');
+    const liveDefault = r.json.data.find((m) => m.id === 'cartel/glm-5.3-flash');
+    assert.ok(liveDefault, 'modèle Max par défaut absent de la liste live');
+    assert.equal(liveDefault.free, true);
+    assert.equal(liveDefault.ctx, '256K');
+
+    // Repli catalogue serveur : exactement 108 modèles gratuits uniques.
+    r = await request(app, null, '/api/proxy/models', {
+      method: 'POST', headers: { Authorization: 'Bearer down-key-123456' },
+      body: { access: 'max' },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.equal(r.json.source, 'fallback');
+    assert.equal(r.json.data.length, 108);
+    assert.equal(new Set(r.json.data.map((m) => m.id)).size, 108);
+    assert.ok(r.json.data.every((m) => m.id.startsWith('cartel/') && m.free === true));
+    assert.ok(r.json.data.some((m) => m.id === 'cartel/glm-5.3-flash'));
+    assert.ok(r.json.data.some((m) => m.id === 'cartel/qwen3-8b'));
+    assert.ok(r.json.data.every((m) => typeof m.ctx === 'string' && m.ctx.length > 0));
+
+    // Clé refusée : aucun catalogue.
+    r = await request(app, null, '/api/proxy/models', {
+      method: 'POST', headers: { Authorization: 'Bearer bad-key-123456' },
+      body: { access: 'max' },
+    });
+    assert.equal(r.status, 401, r.text);
+    clean(r.text);
+    assert.equal(r.json.data, undefined);
+
+    // Chat Max streaming : mapping serveur, usage demandé, réponse nettoyée.
+    r = await request(app, null, '/api/proxy/chat', {
+      method: 'POST', headers: ownerMax,
+      body: { access: 'max', model: 'cartel/glm-5.3-flash', stream: true,
+        messages: [{ role: 'user', content: 'salut' }] },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.match(r.text, /cartel\/glm-5\.3-flash/);
+    let call = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
+    assert.equal(call.body.model, 'zai-org/GLM-5.3-Flash');
+    assert.equal(call.authorization, 'Bearer owner-max-key-789');
+    assert.equal(call.body.stream_options.include_usage, true);
+    assert.equal(call.body.access, undefined);
+
+    // Erreurs amont traduites, Retry-After respecté, aucune fuite.
+    for (const [model, status, pattern] of [
+      ['cartel/error-402-model', 402, /Solde ou crédit insuffisant/],
+      ['cartel/error-404-model', 404, /Modèle introuvable/],
+      ['cartel/error-429-model', 429, /Limite gratuite ou surcharge/],
+      ['cartel/error-503-model', 503, /temporairement indisponible/],
+    ]) {
+      r = await request(app, null, '/api/proxy/chat', {
+        method: 'POST', headers: ownerMax,
+        body: { access: 'max', model, stream: false,
+          messages: [{ role: 'user', content: 'salut' }] },
+      });
+      assert.equal(r.status, status, model + ' : ' + r.text);
+      clean(r.text);
+      assert.match(r.json.error.message, pattern);
+      if (status === 429 || status === 503) {
+        assert.equal(r.headers.get('retry-after'), '17');
+      }
+    }
+
+    // Dashboard : autoriser Max aux invités avec modèles publics.
+    r = await request(app, admin, '/api/admin/settings', {
+      method: 'PUT',
+      body: {
+        allowedAccess: { standard: true, pro: false, max: true },
+        allowedModelsMax: ['cartel/glm-5.3-flash', 'cartel/qwen3-8b',
+          'error-429-model'],
+      },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.equal(r.json.settings.allowedAccess.max, true);
+    assert.deepEqual(r.json.settings.allowedModelsMax,
+      ['cartel/glm-5.3-flash', 'cartel/qwen3-8b', 'error-429-model']);
+    assert.equal(r.json.config.maxKeyPresent, true);
+
+    // Invité nommé : modèles Max autorisés, quota décompté en direct.
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST', body: { name: 'Invité Max', tokenQuota: 100000 },
+    });
+    assert.equal(r.status, 201, r.text);
+    const invitationCode = r.json.invitationCode;
+    const guest = makeClient();
+    r = await request(app, guest, '/api/guest/login', {
+      method: 'POST', body: { code: invitationCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.ok(r.json.models.some((m) =>
+      m.access === 'max' && m.id === 'cartel/glm-5.3-flash' && m.free === true));
+    r = await request(app, guest, '/api/guest/models');
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.equal(r.json.accesses.max.length, 3);
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: { access: 'max', model: 'cartel/glm-5.3-flash', stream: true,
+        messages: [{ role: 'user', content: 'salut' }] },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    call = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
+    assert.equal(call.body.model, 'zai-org/GLM-5.3-Flash');
+    assert.equal(call.authorization, 'Bearer ' + FAKE.maxKey);
+    assert.equal(call.body.stream_options.include_usage, true);
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.tokensUsed, 5);
+    assert.equal(r.json.guest.tokensRemaining, 99995);
+
+    // Erreur 429 invitée : message clair, Retry-After, quota non consommé.
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: { access: 'max', model: 'cartel/error-429-model', stream: true,
+        messages: [{ role: 'user', content: 'salut' }] },
+    });
+    assert.equal(r.status, 429, r.text);
+    clean(r.text);
+    assert.match(r.json.error.message, /Limite gratuite ou surcharge/);
+    assert.equal(r.headers.get('retry-after'), '17');
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.tokensUsed, 5);
+    assert.equal(r.json.guest.messagesToday, 1);
+
+    // « * » dans le dashboard autorise les 108 modèles Max aux invités.
+    r = await request(app, admin, '/api/admin/settings', {
+      method: 'PUT', body: { allowedModelsMax: ['*'] },
+    });
+    assert.equal(r.status, 200, r.text);
+    clean(r.text);
+    assert.equal(r.json.settings.allowedModelsMax.length, 108);
+  } finally {
+    await stopApp(app);
+    await new Promise((resolve) => mock.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
