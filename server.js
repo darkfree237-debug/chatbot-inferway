@@ -2,8 +2,9 @@
 /* Cartel AI — serveur Node natif, zéro dépendance.
    Écoute 0.0.0.0:$PORT (Altare App Hosting / local).
 
-   Blindage v13 : le navigateur ne parle qu'à cette origine. Les deux accès
-   propriétaire (Cartel Standard et Cartel Pro) passent par le proxy même
+   Blindage v13, étendu en v14 : le navigateur ne parle qu'à cette origine.
+   Les trois accès propriétaire (Cartel Standard, Cartel Pro et Cartel Max)
+   passent par le proxy même
    origine strictement limité POST /api/proxy/models et POST /api/proxy/chat,
    relais uniquement vers des endpoints amont fixes connus du seul serveur.
    La clé du propriétaire transite en mémoire le temps de la requête :
@@ -90,7 +91,7 @@ function sendJsonError(res, code, message, errCode, extra) {
    reçoit que des identifiants publics « cartel/… » et des libellés neutres.
    Liste Standard vérifiée le 2026-12-24 (repli si l'amont est indisponible
    après authentification) ; prix USD par million de tokens [entrée, sortie]. */
-const BRAND_WORDS = ['inferway', 'rev9'];
+const BRAND_WORDS = ['inferway', 'rev9', 'sybil'];
 const STANDARD_CATALOG = [
   ['inferway/qwen3.8-max', 'qwen', '1M', 1, 1, 2.00, 6.00],
   ['qwen/qwen4-35b-a3b', 'qwen', '262K', 1, 1, 0.15, 0.60],
@@ -167,13 +168,152 @@ function publicModelId(upstreamId) {
 const STANDARD_BY_PUBLIC_ID = new Map(
   [...publicModelIds(STANDARD_CATALOG.map((m) => m.id)).entries()]
     .map(([upstreamId, publicId]) => [publicId, upstreamId]));
+/* Catalogue Cartel Max vérifié le 2026-12-26 sur la documentation publique
+   du service : 108 modèles texte gratuits pendant la période de lancement
+   (facturation à partir du 1er janvier 2027, limites gratuites numériques
+   non publiées). Identifiants amont exacts et contextes, côté serveur
+   uniquement ; repli si l'amont est indisponible après authentification.
+   Les 3 modèles image/vidéo « coming soon » ne sont pas inclus. */
+const MAX_CATALOG_RAW = [
+  ['Qwen/Qwen3-8B', '40K'],
+  ['zai-org/GLM-5.3-Flash', '256K'],
+  ['deepseek-ai/DeepSeek-V4.1-Flash-1214', '256K'],
+  ['MiniMaxAI/MiniMax-M3.1-Flash', '512K'],
+  ['nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16', '1M'],
+  ['deepseek-ai/DeepSeek-V4-Flash-0731', '256K'],
+  ['deepseek-ai/DeepSeek-V4-Flash', '256K'],
+  ['XiaomiMiMo/MiMo-V2.6-Flash-RL', '512K'],
+  ['nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16', '256K'],
+  ['Qwen/Qwen3.8-27B-FP8', '256K'],
+  ['google/gemma-4-26B-A4B-it', '256K'],
+  ['Qwen/Qwen3.6-35B-A3B-FP8', '256K'],
+  ['google/gemma-4-31B-it', '256K'],
+  ['mistralai/Mistral-Nemo-Instruct-2407', '128K'],
+  ['openai/gpt-oss-120b', '128K'],
+  ['openai/gpt-oss-20b', '128K'],
+  ['RecursiveSI/flint', '128K'],
+  ['nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8', '256K'],
+  ['CohereLabs/North-Mini-Code-1.0-fp8', '488K'],
+  ['Qwen/Qwen3.5-35B-A3B-FP8', '256K'],
+  ['Qwen/Qwen3.5-9B', '256K'],
+  ['mrfakename/GLM-5.3-Flash-abliterated', '256K'],
+  ['mrfakename/DeepSeek-V4.1-Flash-1017-abliterated', '256K'],
+  ['Qwen/Qwen3-30B-A3B-Instruct-2507-FP8', '256K'],
+  ['Qwen/Qwen3.5-27B-FP8', '256K'],
+  ['Qwen/Qwen3.6-27B-FP8', '256K'],
+  ['Qwen/Qwen3-32B-FP8', '40K'],
+  ['Qwen/Qwen3-Coder-Next-FP8', '256K'],
+  ['meta-models/Muse-Glimmer-30B', '128K'],
+  ['grafanalabs/o11y-1-flash-fp8', '256K'],
+  ['sybil/north-alpha-1', '256K'],
+  ['RecursiveSI/flint-v1.1', '128K'],
+  ['zai-org/GLM-4.7-Flash', '198K'],
+  ['Qwen/Qwen3-Coder-30B-A3B-Instruct', '256K'],
+  ['openai/gpt-oss-safeguard-20b', '128K'],
+  ['nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16', '256K'],
+  ['Qwen/Qwen3-Next-80B-A3B-Instruct-FP8', '256K'],
+  ['Qwen/Qwen3-14B', '40K'],
+  ['ibm-granite/granite-4.2-8b', '128K'],
+  ['Sao10K/L3-8B-Lunaris-v1', '8K'],
+  ['microsoft/phi-4', '16K'],
+  ['nvidia/Nemotron-Labs-Cascade-3-30B-A3B', '256K'],
+  ['Qwen/Qwen2.5-Coder-32B-Instruct', '32K'],
+  ['HuggingFaceSwarms/SmolSwarm-9B', '256K'],
+  ['Nanbeige/Nanbeige4.3-3B', '256K'],
+  ['Qwen/Qwen3-Next-80B-A3B-Thinking-FP8', '256K'],
+  ['meta-models/Muse-Glimmer-1.5-30B', '128K'],
+  ['Qwen/Qwen3-VL-30B-A3B-Instruct-FP8', '256K'],
+  ['Qwen/Qwen3-VL-8B-Instruct', '256K'],
+  ['RadixArk/DaisyRose-27B', '256K'],
+  ['ByteDance-Seed/UI-TARS-1.5-7B', '125K'],
+  ['Qwen/Qwen3.5-4B', '256K'],
+  ['google/gemma-4-E4B-it', '128K'],
+  ['google/gemma-4-E2B-it', '128K'],
+  ['Qwen/Qwen3.5-2B', '256K'],
+  ['PaddlePaddle/PaddleOCR-VL-1.8', '128K'],
+  ['Qwen/Qwen3-VL-32B-Instruct-FP8', '128K'],
+  ['zai-org/GLM-4.6V-Flash', '128K'],
+  ['ServiceNow-AI/Apriel-Agent-26B-A4B-Preview', '256K'],
+  ['nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16', '64K'],
+  ['Qwen/Qwen2.5-Coder-7B-Instruct', '32K'],
+  ['Qwen/Qwen3-VL-2B-Instruct', '128K'],
+  ['ibm-granite/granite-4.2-3b', '128K'],
+  ['dphn/Dolphin-Mistral-24B-Venice-Edition', '128K'],
+  ['dots-studio/dots.ocr', '128K'],
+  ['microsoft/Phi-4-mini-instruct', '128K'],
+  ['DavidAU/Qwen3.6-27B-Fable-Fusion-711-Uncensored-Heretic-NM-DAU-MTP', '256K'],
+  ['ornith-ai/Ornith-1.5-9B', '256K'],
+  ['Qwen/Qwen2.5-7B-Instruct', '32K'],
+  ['ornith-ai/Ornith-1.5-35B-A3B', '256K'],
+  ['openbmb/MiniCPM5-2B', '128K'],
+  ['Qwen/Qwen3-30B-A3B', '40K'],
+  ['deepseek-ai/DeepSeek-R1-Distill-Qwen-7B', '128K'],
+  ['PaddlePaddle/PaddleOCR-VL-1.6', '128K'],
+  ['Qwen/Qwen3-4B', '40K'],
+  ['Qwen/Qwen3-4B-Instruct-2507', '128K'],
+  ['Qwen/Qwen2.5-0.5B-Instruct', '32K'],
+  ['Qwen/Qwen2.5-Coder-14B-Instruct', '32K'],
+  ['huihui-ai/Huihui-Ornith-1.5-35B-A3B-abliterated', '256K'],
+  ['PaddlePaddle/PaddleOCR-VL', '128K'],
+  ['Qwen/QwQ-32B', '40K'],
+  ['XHToken/Spark-X2.6-4B', '256K'],
+  ['Qwen/Qwen3-0.6B', '40K'],
+  ['XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B', '256K'],
+  ['DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP', '256K'],
+  ['empero-ai/Qwen3.8-4B-Distill', '256K'],
+  ['allenai/DR-Tulu2-4B', '256K'],
+  ['openbmb/MiniCPM5-1B', '128K'],
+  ['zai-org/GLM-4.5-Air-FP8', '64K'],
+  ['google/gemma-4-12B-it', '256K'],
+  ['nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-BF16', '128K'],
+  ['internlm/Sage-Evolve-35B', '256K'],
+  ['empero-ai/Qwen3.8-9B-Distill', '256K'],
+  ['Qwen/Qwen2.5-72B-Instruct', '32K'],
+  ['Qwen/Qwen2.5-VL-7B-Instruct', '125K'],
+  ['IFM/K2-Horizon-7B', '128K'],
+  ['Qwen/Qwen2.5-32B-Instruct', '32K'],
+  ['deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B', '128K'],
+  ['Qwen/Qwen2.5-3B-Instruct', '32K'],
+  ['ornith-ai/Ornith-1.0-9B', '256K'],
+  ['deepseek-ai/DeepSeek-R1-Distill-Llama-8B', '128K'],
+  ['meta-llama/Llama-3.2-3B-Instruct', '128K'],
+  ['ibm-granite/granite-4.0-1b', '128K'],
+  ['google/gemma-3-12b-it', '128K'],
+  ['empero-ai/Qwythos-9B-Claude-Mythos-5-1M', '256K'],
+  ['mistralai/Mistral-7B-Instruct-v0.2', '32K'],
+  ['meta-llama/Llama-3.1-8B-Instruct', '128K'],
+  ['third-intelligence/edama-petit-0.1-31b-a3b', '256K'],
+];
+const MAX_CATALOG = MAX_CATALOG_RAW.map(([id, ctx]) => ({
+  id,
+  family: containsBrand(id.split('/')[0]) ? 'cartel max' : id.split('/')[0].toLowerCase(),
+  ctx,
+  vision: /(?:-VL-|-VL$|OCR|Omni|UI-TARS|Super-VL)/i.test(id) ? true : null,
+  reasoning: /(?:Thinking|R1-Distill|QwQ|Reasoning)/i.test(id) ? true : null,
+  priceIn: 0,
+  priceOut: 0,
+  free: true,
+}));
+const MAX_BY_UPSTREAM_ID = new Map(MAX_CATALOG.map((m) => [m.id, m]));
+const MAX_BY_PUBLIC_ID = new Map(
+  [...publicModelIds(MAX_CATALOG.map((m) => m.id)).entries()]
+    .map(([upstreamId, publicId]) => [publicId, upstreamId]));
+// Modèle Max par défaut : raisonnement + code, contexte 256K, servi en
+// direct au moment de la vérification.
+const DEFAULT_MAX_MODEL = 'zai-org/GLM-5.3-Flash';
+
 function cleanFamily(value, upstreamId, access) {
   const raw = String(value || '').trim().toLowerCase();
   if (raw && !containsBrand(raw) && /^[a-z0-9][a-z0-9._-]{0,40}$/.test(raw)) return raw;
   const head = String(upstreamId || '').split('/')[0].toLowerCase();
   if (head && head !== String(upstreamId).toLowerCase() && !containsBrand(head) &&
       /^[a-z0-9][a-z0-9._-]{0,40}$/.test(head)) return head;
-  return access === 'pro' ? 'Cartel Pro' : 'Cartel Standard';
+  return accessLabel(access);
+}
+function accessLabel(access) {
+  if (access === 'pro') return 'Cartel Pro';
+  if (access === 'max') return 'Cartel Max';
+  return 'Cartel Standard';
 }
 function numOrNull(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -199,7 +339,8 @@ function fmtCtx(value) {
 }
 function publicModelSummary(raw, access, publicId) {
   const upstreamId = typeof raw === 'string' ? raw : String((raw && raw.id) || '');
-  const known = access === 'standard' ? STANDARD_BY_UPSTREAM_ID.get(upstreamId) : null;
+  const known = access === 'standard' ? STANDARD_BY_UPSTREAM_ID.get(upstreamId)
+    : (access === 'max' ? MAX_BY_UPSTREAM_ID.get(upstreamId) : null);
   const source = raw && typeof raw === 'object' ? raw : {};
   const pricing = source.pricing && typeof source.pricing === 'object' ? source.pricing : {};
   const priceIn = pickNum(source, ['price_in_per_million', 'input_price_per_million',
@@ -259,6 +400,9 @@ function resolvePublicModel(access, key, publicId) {
   if (access === 'standard' && STANDARD_BY_PUBLIC_ID.has(id)) {
     return STANDARD_BY_PUBLIC_ID.get(id);
   }
+  if (access === 'max' && MAX_BY_PUBLIC_ID.has(id)) {
+    return MAX_BY_PUBLIC_ID.get(id);
+  }
   const entry = modelMappingCache.get(access + ':' + keyFingerprint(key) + ':' + id);
   if (entry && entry.expiresAt > Date.now()) return entry.upstreamId;
   return null;
@@ -266,26 +410,37 @@ function resolvePublicModel(access, key, publicId) {
 function scrubPublicText(text, key) {
   let out = String(text == null ? '' : text);
   if (key) out = out.split(key).join('[clé masquée]');
-  out = out.replace(/https?:\/\/api\.(?:inferway\.ai|rev9\.top)[^\s"')]+/gi, 'Cartel AI');
-  out = out.replace(/\b(?:inferway|rev9)\b/gi, 'Cartel AI');
+  out = out.replace(/https?:\/\/[^\s"')]*(?:inferway\.ai|rev9\.top|sybil\.com)[^\s"')]*/gi, 'Cartel AI');
+  out = out.replace(/\b(?:inferway|rev9|sybil)\b/gi, 'Cartel AI');
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer [clé masquée]');
   out = out.replace(/\b(?:sk-[A-Za-z0-9_-]{4,}|mgw_[A-Za-z0-9_-]{4,})/g, '[clé masquée]');
   return out;
 }
-function neutralUpstreamError(status) {
+function neutralUpstreamError(status, access) {
   if (status === 400) return [400, 'Requête invalide : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.', 'upstream_bad_request'];
   if (status === 401) return [401, 'Clé API invalide ou inconnue. Vérifie ta clé puis réessaie.', 'upstream_unauthorized'];
   if (status === 402) return [402, 'Solde ou crédit insuffisant pour cette demande. Vérifie ton compte ou change de modèle.', 'upstream_payment_required'];
   if (status === 403) return [403, 'Modèle non activé pour cette clé. Choisis un modèle dans la liste de ton compte, puis réessaie.', 'upstream_forbidden'];
   if (status === 404) return [404, 'Modèle introuvable. Recharge la liste des modèles puis réessaie.', 'upstream_not_found'];
   if (status === 413) return [413, 'Requête trop volumineuse. Raccourcis la conversation ou l’image puis réessaie.', 'upstream_too_large'];
-  if (status === 429) return [429, 'Limite atteinte pour le moment. Attends un peu puis réessaie, ou change de modèle.', 'upstream_rate_limited'];
+  if (status === 429) return [429, access === 'max'
+    ? 'Limite gratuite ou surcharge temporaire atteinte sur Cartel Max. Attends un peu puis réessaie, ou change de modèle.'
+    : 'Limite atteinte pour le moment. Attends un peu puis réessaie, ou change de modèle.', 'upstream_rate_limited'];
+  if (status === 503) return [503, 'Service temporairement indisponible. Réessaie dans un moment ou change de modèle.', 'upstream_unavailable'];
   if (status === 504) return [504, 'Délai dépassé côté service. Réessaie, ou choisis un modèle plus rapide.', 'upstream_timeout'];
   return [502, 'Service indisponible pour le moment. Réessaie dans un moment ou change de modèle.', 'upstream_error'];
 }
-function sendNeutralUpstreamError(res, status) {
-  const [code, message, errCode] = neutralUpstreamError(status);
+function retryAfterHeader(value) {
+  const seconds = Math.floor(Number(value));
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return String(Math.min(seconds, 3600));
+}
+function sendNeutralUpstreamError(res, status, retryAfter, access) {
+  const [code, message, errCode] = neutralUpstreamError(status, access);
+  const retry = retryAfterHeader(retryAfter) ||
+    (status === 429 || status === 503 ? '60' : null);
   return sendJsonError(res, code, message, errCode,
-    status === 429 ? { 'Retry-After': '60' } : {});
+    retry ? { 'Retry-After': retry } : {});
 }
 // Nettoie les métadonnées d'une réponse amont avant relais : identifiant
 // public, aucun champ fournisseur, aucune erreur amont brute. Le contenu
@@ -570,7 +725,7 @@ async function handleProxy(req, res, kind) {
   }
   // Accès neutre uniquement ; absent = compatibilité ancien client (Pro).
   const access = payload.access == null ? 'pro' : payload.access;
-  if (access !== 'standard' && access !== 'pro') {
+  if (access !== 'standard' && access !== 'pro' && access !== 'max') {
     return sendJsonError(res, 400, 'Accès invalide.', 'bad_request');
   }
 
@@ -580,18 +735,20 @@ async function handleProxy(req, res, kind) {
       rawModels = await fetchUpstreamModelsRaw(access, key);
     } catch (err) {
       const status = err && err.status ? err.status : 502;
-      // Repli catalogue Standard uniquement sur indisponibilité amont,
-      // jamais sur clé refusée : un visiteur sans clé valide ne reçoit
-      // pas le catalogue.
-      if (access === 'standard' && ![400, 401, 402, 403, 404, 429].includes(status)) {
+      // Repli catalogue serveur (Standard ou Max) uniquement sur
+      // indisponibilité amont, jamais sur clé refusée : un visiteur sans
+      // clé valide ne reçoit pas le catalogue.
+      const fallbackCatalog = access === 'standard' ? STANDARD_CATALOG
+        : (access === 'max' ? MAX_CATALOG : null);
+      if (fallbackCatalog && ![400, 401, 402, 403, 404, 429].includes(status)) {
         const ids = rememberModelMappings(access, key,
-          STANDARD_CATALOG.map((m) => m.id));
+          fallbackCatalog.map((m) => m.id));
         return sendJson(res, 200, {
-          data: STANDARD_CATALOG.map((m) => publicModelSummary(m, access, ids.get(m.id))),
+          data: fallbackCatalog.map((m) => publicModelSummary(m, access, ids.get(m.id))),
           source: 'fallback',
         }, { 'Cache-Control': 'no-store' });
       }
-      return sendNeutralUpstreamError(res, status);
+      return sendNeutralUpstreamError(res, status, err && err.retryAfter, access);
     }
     const upstreamIds = rawModels
       .map((m) => m && typeof m.id === 'string' ? m.id : '')
@@ -626,7 +783,8 @@ async function handleProxy(req, res, kind) {
         rawModels.map((m) => m && typeof m.id === 'string' ? m.id : '').filter(Boolean));
       upstreamModel = resolvePublicModel(access, key, publicId);
     } catch (err) {
-      return sendNeutralUpstreamError(res, err && err.status ? err.status : 502);
+      return sendNeutralUpstreamError(res, err && err.status ? err.status : 502,
+        err && err.retryAfter, access);
     }
   }
   if (!upstreamModel) {
@@ -642,9 +800,11 @@ async function handleProxy(req, res, kind) {
     (upstreamRes) => {
       const status = upstreamRes.statusCode || 502;
       if (status < 200 || status >= 300) {
+        const retryAfter = upstreamRes.headers['retry-after'];
         upstreamRes.resume();
-        upstreamRes.on('end', () => sendNeutralUpstreamError(res, status));
-        upstreamRes.on('error', () => sendNeutralUpstreamError(res, 502));
+        upstreamRes.on('end', () =>
+          sendNeutralUpstreamError(res, status, retryAfter, access));
+        upstreamRes.on('error', () => sendNeutralUpstreamError(res, 502, null, access));
         return;
       }
       relayUpstreamResponse(req, res, upstreamRes, { key, publicId });
@@ -652,7 +812,7 @@ async function handleProxy(req, res, kind) {
   upstreamReq.on('error', (err) => {
     if (res.headersSent) { res.destroy(); return; }
     sendNeutralUpstreamError(res,
-      err && err.message === 'upstream-timeout' ? 504 : 502);
+      err && err.message === 'upstream-timeout' ? 504 : 502, null, access);
   });
   req.on('aborted', () => upstreamReq.destroy());
   res.on('close', () => { if (!res.writableEnded) upstreamReq.destroy(); });
@@ -670,6 +830,7 @@ const ENV = {
   guestCode: String(process.env.CARTEL_GUEST_CODE || '').trim(),
   standardKey: String(process.env.CARTEL_STANDARD_API_KEY || '').trim(),
   proKey: String(process.env.CARTEL_PRO_API_KEY || '').trim(),
+  maxKey: String(process.env.CARTEL_MAX_API_KEY || '').trim(),
 };
 const GUEST_CONFIGURED = Boolean(
   ENV.adminPassword && ENV.sessionSecret.length >= 32 &&
@@ -688,8 +849,9 @@ const DEFAULT_SETTINGS = {
   maxOutputTokens: 2048,
   maxConcurrent: 3,
   sessionDays: 30,
-  allowedAccess: { standard: true, pro: false },
+  allowedAccess: { standard: true, pro: false, max: false },
   allowedModels: ['qwen/qwen4-35b-a3b-uncensored'],
+  allowedModelsMax: [DEFAULT_MAX_MODEL],
 };
 let activeGenerations = 0;
 const activeGuestGenerations = new Set(); // une génération à la fois par invité
@@ -734,12 +896,19 @@ function sanitizeSettings(input) {
   merged.sessionDays = intInRange(merged.sessionDays, 1, 365, 'La durée de session');
   if (!merged.allowedAccess || typeof merged.allowedAccess !== 'object' ||
       Array.isArray(merged.allowedAccess) ||
-      typeof merged.allowedAccess.standard !== 'boolean' ||
-      typeof merged.allowedAccess.pro !== 'boolean' ||
-      Object.keys(merged.allowedAccess).some((k) => k !== 'standard' && k !== 'pro')) {
+      Object.keys(merged.allowedAccess).some(
+        (k) => !['standard', 'pro', 'max'].includes(k)) ||
+      Object.values(merged.allowedAccess).some((v) => typeof v !== 'boolean')) {
     throw new Error('Les accès autorisés sont invalides.');
   }
-  if (!merged.allowedAccess.standard && !merged.allowedAccess.pro) {
+  // Migration v14 : les réglages existants n'ont pas encore la clé max.
+  merged.allowedAccess = {
+    standard: merged.allowedAccess.standard === true,
+    pro: merged.allowedAccess.pro === true,
+    max: merged.allowedAccess.max === true,
+  };
+  if (!merged.allowedAccess.standard && !merged.allowedAccess.pro &&
+      !merged.allowedAccess.max) {
     throw new Error('Autorise au moins un accès pour les invités.');
   }
   let models = merged.allowedModels;
@@ -753,11 +922,34 @@ function sanitizeSettings(input) {
     throw new Error('Indique entre 1 et 100 modèles autorisés, un par ligne.');
   }
   for (const model of models) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model) || containsBrand(model)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model) ||
+        (containsBrand(model) && !STANDARD_BY_UPSTREAM_ID.has(model))) {
       throw new Error('Modèle autorisé invalide : ' + model + '.');
     }
   }
   merged.allowedModels = models;
+  // Modèles Cartel Max autorisés aux invités : le dashboard les affiche en
+  // identifiants publics neutres, reconvertis ici côté serveur. La liste
+  // peut couvrir tout le catalogue Max (108 modèles).
+  let modelsMax = merged.allowedModelsMax;
+  if (typeof modelsMax === 'string') modelsMax = modelsMax.split(/\r?\n/);
+  if (!Array.isArray(modelsMax)) {
+    throw new Error('La liste des modèles Cartel Max autorisés est invalide.');
+  }
+  modelsMax = modelsMax.map((m) => String(m || '').trim()).filter(Boolean);
+  // « * » autorise tout le catalogue Max (108 modèles) sans saisie manuelle.
+  if (modelsMax.includes('*')) modelsMax = MAX_CATALOG.map((m) => m.id);
+  modelsMax = [...new Set(modelsMax.map((m) => MAX_BY_PUBLIC_ID.get(m) || m))];
+  if (!modelsMax.length || modelsMax.length > 150) {
+    throw new Error('Indique entre 1 et 150 modèles Cartel Max autorisés, un par ligne.');
+  }
+  for (const model of modelsMax) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model) ||
+        (containsBrand(model) && !MAX_BY_UPSTREAM_ID.has(model))) {
+      throw new Error('Modèle Cartel Max autorisé invalide : ' + model + '.');
+    }
+  }
+  merged.allowedModelsMax = modelsMax;
   return merged;
 }
 function hashGuestCode(code) {
@@ -782,7 +974,7 @@ function timingSafeTextEqual(a, b) {
 }
 function loadState() {
   const fresh = () => ({
-    version: 3,
+    version: 4,
     settings: clone(DEFAULT_SETTINGS),
     guestCodeHash: null,
     guests: [],
@@ -866,7 +1058,7 @@ function saveState() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   const body = JSON.stringify({
-    version: 3,
+    version: 4,
     settings: state.settings,
     guestCodeHash: state.guestCodeHash,
     guests: state.guests,
@@ -1070,6 +1262,7 @@ function configBooleans() {
     adminConfigured: ADMIN_CONFIGURED && !state.dataError,
     standardKeyPresent: Boolean(ENV.standardKey),
     proKeyPresent: Boolean(ENV.proKey),
+    maxKeyPresent: Boolean(ENV.maxKey),
     dataReady: !state.dataError,
   };
 }
@@ -1093,12 +1286,17 @@ function guestSelfSummary(guest) {
     messagesToday: guest.usage.date === todayKey() ? guest.usage.count : 0,
   };
 }
+function allowedModelsForAccess(access) {
+  return access === 'max'
+    ? state.settings.allowedModelsMax : state.settings.allowedModels;
+}
 function authorizedGuestModels() {
-  const ids = publicModelIds(state.settings.allowedModels);
   const models = [];
-  for (const access of ['standard', 'pro']) {
+  for (const access of ['standard', 'pro', 'max']) {
     if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
-    for (const upstreamId of state.settings.allowedModels) {
+    const allowed = allowedModelsForAccess(access);
+    const ids = publicModelIds(allowed);
+    for (const upstreamId of allowed) {
       models.push(Object.assign(
         publicModelSummary(upstreamId, access, ids.get(upstreamId)), { access }));
     }
@@ -1180,6 +1378,10 @@ function statsPayload() {
     settings: Object.assign(clone(state.settings), {
       allowedModels: state.settings.allowedModels.map((id) =>
         STANDARD_BY_UPSTREAM_ID.has(id) ? publicModelId(id) : id),
+      allowedModelsMax: state.settings.allowedModelsMax.map((id) =>
+        MAX_BY_UPSTREAM_ID.has(id)
+          ? [...MAX_BY_PUBLIC_ID.entries()].find(([, up]) => up === id)[0]
+          : id),
     }),
     guests,
     config: configBooleans(),
@@ -1271,12 +1473,19 @@ function upstreamUrl(access, kind) {
       ? 'https://api.rev9.top/v1/models'
       : 'https://api.rev9.top/v1/chat/completions');
   }
+  if (access === 'max') {
+    return new URL(kind === 'models'
+      ? 'https://api.hub.sybil.com/v1/models'
+      : 'https://api.hub.sybil.com/v1/chat/completions');
+  }
   return new URL(kind === 'models'
     ? 'https://api.inferway.ai/v1/models'
     : 'https://api.inferway.ai/v1/chat/completions');
 }
 function upstreamKey(access) {
-  return access === 'pro' ? ENV.proKey : ENV.standardKey;
+  if (access === 'pro') return ENV.proKey;
+  if (access === 'max') return ENV.maxKey;
+  return ENV.standardKey;
 }
 function requestUpstreamWithKey(access, kind, key, payload, callback) {
   const target = upstreamUrl(access, kind);
@@ -1318,6 +1527,7 @@ function fetchUpstreamModelsRaw(access, key) {
         if (status < 200 || status >= 300) {
           const err = new Error('upstream-models');
           err.status = status;
+          err.retryAfter = upstreamRes.headers['retry-after'];
           reject(err);
           return;
         }
@@ -1647,21 +1857,36 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
     }
     guest.lastSeenAt = Date.now();
-    const publicIds = publicModelIds(state.settings.allowedModels);
-    const accesses = { standard: [], pro: [] };
+    const accesses = { standard: [], pro: [], max: [] };
     const data = [];
     let lastError = null;
-    for (const access of ['standard', 'pro']) {
+    for (const access of ['standard', 'pro', 'max']) {
       if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
+      const allowed = allowedModelsForAccess(access);
+      const publicIds = publicModelIds(allowed);
       try {
         const rawModels = await fetchUpstreamModelsRaw(access, upstreamKey(access));
         for (const raw of rawModels) {
-          if (!state.settings.allowedModels.includes(raw.id)) continue;
+          if (!allowed.includes(raw.id)) continue;
           const summary = publicModelSummary(raw, access, publicIds.get(raw.id));
           accesses[access].push(summary);
           data.push(Object.assign({}, summary, { access }));
         }
-      } catch (err) { lastError = err; }
+      } catch (err) {
+        lastError = err;
+        // Repli catalogue serveur sur indisponibilité (jamais sur clé
+        // refusée) pour les accès dont le catalogue est connu du serveur.
+        const status = err && err.status ? err.status : 502;
+        if ((access === 'standard' || access === 'max') &&
+            ![400, 401, 402, 403, 404].includes(status)) {
+          for (const upstreamId of allowed) {
+            const summary = publicModelSummary(
+              upstreamId, access, publicIds.get(upstreamId));
+            accesses[access].push(summary);
+            data.push(Object.assign({}, summary, { access }));
+          }
+        }
+      }
     }
     if (!data.length && lastError) {
       return sendJsonError(res, 502,
@@ -1689,7 +1914,8 @@ async function handleGuest(req, res, pathname) {
     }
     const body = await readJson(req, res, PROXY_MAX_BODY);
     if (!body) return;
-    const access = body.access === 'pro' ? 'pro' : (body.access === 'standard' || body.access == null ? 'standard' : '');
+    const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
+      : (body.access == null ? 'standard' : '');
     if (!access || !state.settings.allowedAccess[access]) {
       return sendJsonError(res, 403, 'Cet accès n’est pas autorisé pour les invités.', 'guest_access_forbidden');
     }
@@ -1700,11 +1926,12 @@ async function handleGuest(req, res, pathname) {
     // amont réel est résolu ici, dans la liste autorisée par l'admin.
     // L'ancien identifiant amont reste accepté en entrée (jamais renvoyé)
     // pour ne pas casser une session ouverte avant la v13.
-    const guestPublicIds = publicModelIds(state.settings.allowedModels);
+    const guestAllowedModels = allowedModelsForAccess(access);
+    const guestPublicIds = publicModelIds(guestAllowedModels);
     const guestUpstreamModel = typeof body.model === 'string'
-      ? (state.settings.allowedModels.find(
+      ? (guestAllowedModels.find(
           (id) => guestPublicIds.get(id) === body.model) ||
-        (state.settings.allowedModels.includes(body.model) ? body.model : null))
+        (guestAllowedModels.includes(body.model) ? body.model : null))
       : null;
     if (!guestUpstreamModel) {
       return sendJsonError(res, 403, 'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
@@ -1865,20 +2092,39 @@ async function handleGuest(req, res, pathname) {
     const upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
       const status = upstreamRes.statusCode || 502;
       if (status < 200 || status >= 300) {
+        const retryAfter = retryAfterHeader(upstreamRes.headers['retry-after']);
         upstreamRes.resume();
         upstreamRes.on('end', () => {
           finish(true);
+          const extra = retryAfter ? { 'Retry-After': retryAfter } : {};
           if (status === 429) {
-            return sendJsonError(res, 429,
-              'Limite du service atteinte pour le moment. Réessaie plus tard.', 'upstream_rate_limited');
+            return sendJsonError(res, 429, access === 'max'
+              ? 'Limite gratuite ou surcharge temporaire atteinte sur Cartel Max. Réessaie plus tard ou change de modèle.'
+              : 'Limite du service atteinte pour le moment. Réessaie plus tard.',
+              'upstream_rate_limited', extra);
+          }
+          if (status === 402) {
+            return sendJsonError(res, 402,
+              'Solde ou crédit insuffisant côté administrateur pour cet accès. Préviens l’administrateur ou change de modèle.',
+              'upstream_payment_required', extra);
+          }
+          if (status === 401) {
+            return sendJsonError(res, 503,
+              'Cet accès invité n’est pas configuré correctement côté serveur. Préviens l’administrateur.',
+              'guest_access_not_configured', extra);
           }
           if (status === 400 || status === 403 || status === 404) {
             return sendJsonError(res, 403,
-              'Ce modèle n’est pas disponible avec l’accès invité configuré.', 'upstream_model_unavailable');
+              'Ce modèle n’est pas disponible avec l’accès invité configuré.', 'upstream_model_unavailable', extra);
+          }
+          if (status === 503 || status === 504) {
+            return sendJsonError(res, status,
+              'Service de discussion temporairement indisponible. Réessaie dans un moment.',
+              'upstream_unavailable', extra);
           }
           return sendJsonError(res, 502,
             'Service de discussion indisponible pour le moment. Réessaie dans un moment.',
-            'upstream_error');
+            'upstream_error', extra);
         });
         upstreamRes.on('error', () => {
           finish(true);
@@ -2413,7 +2659,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '1.8.0',
+        version: '1.9.0',
       }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
     }
 

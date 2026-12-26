@@ -3,8 +3,10 @@
 **Cartel AI** est un chat multi-modèles en français avec trois surfaces, dans
 la même app et le même slot Altare :
 
-- **Mode propriétaire** (`/`) : interface sombre approuvée, deux accès
-  **Cartel Standard** et **Cartel Pro**, clés saisies dans le navigateur,
+- **Mode propriétaire** (`/`) : interface sombre approuvée, trois accès
+  **Cartel Standard**, **Cartel Pro** et **Cartel Max** (108 modèles
+  gratuits pendant la période de lancement, jusqu’au 1er janvier 2027),
+  clés saisies dans le navigateur,
   conversations locales, chat latéral indépendant, streaming et export
   Markdown. Ce mode est inchangé.
 - **Mode invité** (`/invite`) : chaque ami peut recevoir une invitation
@@ -18,7 +20,7 @@ la même app et le même slot Altare :
 
 Aucun nom de fournisseur n’apparaît nulle part dans ce qui est servi au
 navigateur : ni dans l’interface, ni dans le code public, ni dans les
-réponses du serveur. Le navigateur ne parle qu’à cette origine (v13).
+réponses du serveur. Le navigateur ne parle qu’à cette origine (v14).
 
 ## Variables d’environnement Altare à saisir
 
@@ -32,6 +34,7 @@ dans le code ou dans un chat.
 | `CARTEL_GUEST_CODE` | Oui | Code invité initial, utilisé seulement à la première initialisation. Choisis un code long, par exemple 12 caractères ou plus. |
 | `CARTEL_STANDARD_API_KEY` | Oui | Clé Cartel Standard utilisée côté serveur pour les invités. |
 | `CARTEL_PRO_API_KEY` | Non | Clé Cartel Pro côté serveur, seulement si tu autorises aussi l’accès Pro aux invités. |
+| `CARTEL_MAX_API_KEY` | Non | Clé Cartel Max côté serveur, seulement si tu autorises aussi l’accès Max aux invités. À saisir toi-même dans Altare, jamais en chat. |
 | `CARTEL_DATA_DIR` | Non | Dossier des données admin. Par défaut `./data`. À pointer vers un disque persistant si Altare en fournit un. |
 
 Si le mot de passe admin, le secret de session, le code invité initial ou la
@@ -161,12 +164,14 @@ affichés en permanence.
 
 Tu peux y modifier immédiatement : activation/coupure de l’accès invité,
 activation du code commun, nombre maximum de personnes/appareils, limites quotidiennes par invité et
-globale, tokens maximum, concurrence, durée de session, accès Standard/Pro
-autorisés et modèles autorisés (un par ligne). Tu peux aussi changer le code
+globale, tokens maximum, concurrence, durée de session, accès
+Standard/Pro/Max autorisés et modèles autorisés (un par ligne, liste
+séparée pour Cartel Max en identifiants publics `cartel/…`, ou `*` pour
+les 108 modèles). Tu peux aussi changer le code
 invité, révoquer tous les invités et réinitialiser l’usage du jour.
 
-L’état de configuration n’affiche que des booléens : clé Standard présente ou
-absente, clé Pro présente ou absente. Aucune valeur secrète n’est renvoyée au
+L’état de configuration n’affiche que des booléens : clés Standard, Pro et
+Max présentes ou absentes. Aucune valeur secrète n’est renvoyée au
 navigateur.
 
 ## Révocation et rotation
@@ -192,10 +197,10 @@ navigateur.
 ### Mode propriétaire
 
 - Une clé par accès, saisie dans l’app et stockée uniquement dans le
-  navigateur (`localStorage`, clés séparées Standard / Pro).
-- Les deux accès passent par le proxy même origine strictement limité
+  navigateur (`localStorage`, clés séparées Standard / Pro / Max).
+- Les trois accès passent par le proxy même origine strictement limité
   (`POST /api/proxy/models`, `POST /api/proxy/chat`, paramètre d’accès
-  neutre `standard` ou `pro`) : endpoints amont fixes connus du seul
+  neutre `standard`, `pro` ou `max`) : endpoints amont fixes connus du seul
   serveur, même origine vérifiée, corps limité à 2 Mo,
   120 requêtes/minute par IP, validation des messages, timeouts, aucune
   redirection suivie, en-têtes et erreurs amont jamais relayés tels quels.
@@ -242,13 +247,19 @@ existe sans l’avoir confirmé dans ton compte.
 ## Accès et modèles propriétaire
 
 - Choix de l’accès dans la barre de saisie, chat principal et chat latéral
-  indépendants, onglets Standard / Pro dans le sélecteur de modèles.
+  indépendants, onglets Standard / Pro / Max dans le sélecteur de modèles.
 - **Cartel Standard** : sélecteur rempli en direct depuis ton compte, via
   le serveur ; repli temporaire côté serveur si le service est
   indisponible. Modèle par défaut `cartel/qwen4-35b-a3b-uncensored`.
 - **Cartel Pro** : aucun catalogue inventé ; modèles lus en direct avec la
   clé, via le serveur, prix et capacités seulement s’ils sont réellement
   retournés.
+- **Cartel Max** : 108 modèles gratuits pendant la période de lancement,
+  jusqu’au 1er janvier 2027, facturation ensuite et limites gratuites non
+  publiées. Modèles lus en direct avec la clé via le serveur, catalogue de
+  repli côté serveur si le service est indisponible. Modèle par défaut
+  `cartel/glm-5.3-flash`. Pour les invités, saisis `CARTEL_MAX_API_KEY`
+  dans Altare puis autorise Cartel Max et ses modèles dans le dashboard.
 - Les identifiants de modèles affichés sont des identifiants publics neutres
   (`cartel/…`) ; la correspondance avec les identifiants réels reste côté
   serveur. Les conversations existantes sont migrées automatiquement dans
@@ -316,7 +327,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 1.8.0
+package.json              npm start / npm test, version 1.9.0
 data/                     Données admin locales, ignorées par Git
 ```
 
@@ -329,6 +340,10 @@ data/                     Données admin locales, ignorées par Git
 - Les prix et quotas des modèles dépendent du compte et du service utilisés ;
   les limites du dashboard protègent le nombre de générations, pas un coût
   monétaire exact par modèle.
+- Cartel Max est gratuit pendant la période de lancement, jusqu’au
+  1er janvier 2027 ; la facturation commence ensuite et les limites
+  gratuites numériques ne sont pas publiées. Certains modèles peuvent
+  mettre du temps à démarrer à la première demande.
 - La persistance du disque Altare et le comportement réel avec les vraies
   clés doivent être vérifiés sur l’environnement déployé ; les tests locaux
   utilisent uniquement un amont mocké et des secrets factices.
