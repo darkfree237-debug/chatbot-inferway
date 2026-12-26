@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v13-blindage">
+<meta name="cartel-ai-version" content="v14-max">
 <title>Cartel AI — Administration</title>
 <style>
 :root{--bg:#07090f;--panel:#10131d;--panel2:#151a28;--panel3:#1c2233;--line:#232b40;
@@ -320,8 +320,12 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
               <span>Autoriser Cartel Standard<small>Accès invité par défaut.</small></span></label>
             <label class="check"><input id="set-access-pro" type="checkbox">
               <span>Autoriser Cartel Pro<small>À activer seulement si sa clé serveur et ses modèles sont prêts.</small></span></label>
-            <label class="field"><span>Modèles autorisés, un par ligne</span>
+            <label class="check"><input id="set-access-max" type="checkbox">
+              <span>Autoriser Cartel Max<small>108 modèles gratuits pendant la période de lancement, jusqu’au 1er janvier 2027. Nécessite la clé serveur Cartel Max.</small></span></label>
+            <label class="field"><span>Modèles autorisés Standard / Pro, un par ligne</span>
               <textarea id="set-models" rows="5" spellcheck="false" required></textarea></label>
+            <label class="field"><span>Modèles autorisés Cartel Max, un par ligne (identifiants publics cartel/…, ou * pour les 108 modèles)</span>
+              <textarea id="set-models-max" rows="5" spellcheck="false" required></textarea></label>
             <p id="settings-error" class="error" role="alert"></p>
             <button class="btn-primary" type="submit" style="width:100%">Enregistrer les réglages</button>
           </form>
@@ -344,6 +348,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
           <div class="config">
             <div><b id="config-standard">—</b><span>Clé Cartel Standard côté serveur</span></div>
             <div><b id="config-pro">—</b><span>Clé Cartel Pro côté serveur</span></div>
+            <div><b id="config-max">—</b><span>Clé Cartel Max côté serveur</span></div>
             <div><b id="config-guest">—</b><span>Accès invité configuré</span></div>
             <div><b id="config-data">—</b><span>Données admin lisibles et persistées</span></div>
           </div>
@@ -364,6 +369,6 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
-<script src="/admin.js?v=13"></script>
+<script src="/admin.js?v=14"></script>
 </body>
 </html>

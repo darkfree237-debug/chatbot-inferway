@@ -1,5 +1,5 @@
 'use strict';
-/* Cartel AI — logique navigateur, zéro dépendance, deux accès neutres.
+/* Cartel AI — logique navigateur, zéro dépendance, trois accès neutres.
    Chaque clé reste dans localStorage, séparée par accès. Le navigateur ne
    parle qu'à cette origine : modèles et chat passent par le serveur de
    l'app, qui transmet la clé sans la stocker ni la journaliser. Les
@@ -14,6 +14,8 @@ const PROVIDERS = {
     lsKey: 'cartel_standard_api_key', defaultModel: 'cartel/qwen4-35b-a3b-uncensored' },
   pro: { id: 'pro', label: 'Cartel Pro',
     lsKey: 'cartel_pro_api_key', defaultModel: '' },
+  max: { id: 'max', label: 'Cartel Max',
+    lsKey: 'cartel_max_api_key', defaultModel: 'cartel/glm-5.3-flash' },
 };
 function normalizeProviderId(id) {
   return PROVIDERS[id] ? id : 'standard';
@@ -55,7 +57,7 @@ function migrateNotice(content) {
 }
 function displayModelId(id) { return publicModelId(id || ''); }
 function providerInfo(id) { return PROVIDERS[normalizeProviderId(id)]; }
-/* Tous les appels passent par le serveur, même origine, pour les deux accès. */
+/* Tous les appels passent par le serveur, même origine, pour les trois accès. */
 function modelsRequest(info, key) {
   if (GUEST_MODE) return fetch('/api/guest/models', { credentials: 'same-origin' });
   return fetch('/api/proxy/models', {
@@ -152,9 +154,9 @@ async function copyTextExact(text) {
 }
 
 let activeProvider = normalizeProviderId(localStorage.getItem(LS_PROVIDER));
-let modelsByProvider = { standard: [], pro: [] };
-let liveByProvider = { standard: false, pro: false };
-let errorByProvider = { standard: '', pro: '' };
+let modelsByProvider = { standard: [], pro: [], max: [] };
+let liveByProvider = { standard: false, pro: false, max: false };
+let errorByProvider = { standard: '', pro: '', max: '' };
 let modalProvider = activeProvider;
 function modelsFor(provider) { return modelsByProvider[provider] || []; }
 function defaultModelFor(provider) {
@@ -475,7 +477,9 @@ function renderWelcome() {
     <div class="hero">
       <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
       <h1>Cartel AI</h1>
-      <p>Deux accès, un seul chat : <b>Cartel Standard</b> et <b>Cartel Pro</b>. Choisis l’accès
+      <p>Trois accès, un seul chat : <b>Cartel Standard</b>, <b>Cartel Pro</b> et
+      <b>Cartel Max</b> (108 modèles gratuits pendant la période de lancement,
+      jusqu’au 1er janvier 2027). Choisis l’accès
       et le modèle dans la barre de saisie, change en cours de conversation, compare les réponses,
       garde ton historique, et pose tes questions de contexte dans le chat latéral, avec son
       propre accès et modèle.</p>
@@ -484,7 +488,7 @@ function renderWelcome() {
           ? 'Clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur. Tu peux discuter dès maintenant, et ajouter l’autre accès quand tu veux.'
           : 'Une clé par accès, stockée uniquement dans ce navigateur. Commence par ' + providerInfo(prov).label + '.'}</span>
           ${hasKey ? '' : '<br><button id="hero-key">Ajouter ma clé →</button>'}</div>
-        <div class="card"><b>2 · Accès et modèle</b><span>Les modèles des deux accès sont chargés en direct depuis ton compte avec ta clé.</span></div>
+        <div class="card"><b>2 · Accès et modèle</b><span>Les modèles des trois accès sont chargés en direct depuis ton compte avec ta clé, cherchables par nom et par famille.</span></div>
         <div class="card"><b>3 · Discute</b><span>Streaming, raisonnement repliable quand le modèle le fournit, code copiable, images si le modèle les accepte, export Markdown.</span></div>
       </div>
     </div>` : '';
@@ -758,7 +762,7 @@ async function guestJson(path, options) {
 function ensureGuestModelSelection() {
   if (!GUEST_MODE) return;
   const available = [];
-  for (const access of ['standard', 'pro']) {
+  for (const access of ['standard', 'pro', 'max']) {
     for (const model of modelsFor(access)) available.push({ access, id: model.id });
   }
   if (!available.length) return;
@@ -787,7 +791,7 @@ async function fetchGuestModels() {
   } catch (error) {
     guestModelsLive = false;
     if (guestAuthorizedModels.length) {
-      for (const access of ['standard', 'pro']) {
+      for (const access of ['standard', 'pro', 'max']) {
         modelsByProvider[access] = guestAuthorizedModels
           .filter((model) => model && model.access === access)
           .map((model) => normalizeModel(model, access)).filter(Boolean);
@@ -797,7 +801,7 @@ async function fetchGuestModels() {
     throw error;
   }
   const accesses = data.accesses || {};
-  for (const access of ['standard', 'pro']) {
+  for (const access of ['standard', 'pro', 'max']) {
     const models = Array.isArray(accesses[access]) ? accesses[access] : [];
     modelsByProvider[access] = models
       .map((model) => normalizeModel(model, access)).filter(Boolean);
@@ -951,7 +955,7 @@ function renderModelList() {
   const prov = modalProvider;
   const info = providerInfo(prov);
   const list0 = GUEST_MODE
-    ? ['standard', 'pro'].flatMap((access) =>
+    ? ['standard', 'pro', 'max'].flatMap((access) =>
         modelsFor(access).map((model) => Object.assign({}, model, { guestAccess: access })))
     : modelsFor(prov);
   const q = ($('#model-search').value || '').toLowerCase();
@@ -997,12 +1001,28 @@ function renderModelList() {
       c.classList.toggle('active', c.dataset.filter === 'all'));
   }
   const items = list0.filter((m) => {
-    if (q && !m.id.toLowerCase().includes(q) && !displayModelId(m.id).toLowerCase().includes(q)) return false;
+    if (q && !m.id.toLowerCase().includes(q) &&
+        !displayModelId(m.id).toLowerCase().includes(q) &&
+        !(m.label || '').toLowerCase().includes(q) &&
+        !(m.family || '').toLowerCase().includes(q)) return false;
     if (fam && m.family !== fam) return false;
     if (modelFilter === 'free' && !m.free) return false;
     if (modelFilter === 'vision' && m.vision !== true) return false;
     if (modelFilter === 'reasoning' && m.reasoning !== true) return false;
     return true;
+  }).sort((a, b) => {
+    // Recherche : correspondance exacte d'abord, puis préfixe, puis
+    // regroupement par famille et nom (lisible avec 108 modèles).
+    const score = (m) => {
+      if (!q) return 0;
+      const label = String(m.label || '').toLowerCase();
+      if (label === q || m.id.toLowerCase() === q) return 0;
+      if (label.startsWith(q)) return 1;
+      return 2;
+    };
+    return score(a) - score(b) ||
+      String(a.family || '').localeCompare(String(b.family || ''), 'fr') ||
+      String(a.label || a.id).localeCompare(String(b.label || b.id), 'fr');
   });
   $('#model-list').innerHTML = items.length ? ''
     : '<p class="muted">' + (list0.length
@@ -1013,7 +1033,8 @@ function renderModelList() {
   for (const m of items) {
     const btn = document.createElement('button');
     btn.className = 'model-item' + (m.id === current && (!GUEST_MODE || m.guestAccess === currentAccess) ? ' selected' : '');
-    const tags = [m.family, m.ctx ? 'contexte ' + m.ctx : '',
+    const tags = [GUEST_MODE && m.guestAccess ? providerInfo(m.guestAccess).label : '',
+      m.family, m.ctx ? 'contexte ' + m.ctx : '',
       m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '']
       .filter(Boolean).join(' · ');
     const price = GUEST_MODE
@@ -1059,9 +1080,9 @@ function renderModelList() {
 
 /* ---------------- Clé API ---------------- */
 function keyEls(provider) {
-  return provider === 'pro'
-    ? { input: $('#pro-key-input'), status: $('#pro-key-status') }
-    : { input: $('#key-input'), status: $('#key-status') };
+  if (provider === 'pro') return { input: $('#pro-key-input'), status: $('#pro-key-status') };
+  if (provider === 'max') return { input: $('#max-key-input'), status: $('#max-key-status') };
+  return { input: $('#key-input'), status: $('#key-status') };
 }
 function renderKeyStatus() {
   for (const prov of Object.keys(PROVIDERS)) {
@@ -1736,7 +1757,7 @@ function init() {
 
   $('#btn-settings').addEventListener('click', () => { if (GUEST_MODE) return; openModal('#settings-modal'); renderKeyStatus(); });
   for (const prov of Object.keys(PROVIDERS)) {
-    const prefix = prov === 'pro' ? '#pro-' : '#';
+    const prefix = prov === 'pro' ? '#pro-' : (prov === 'max' ? '#max-' : '#');
     $(prefix + 'btn-save-key').addEventListener('click', async () => {
       const { input, status } = keyEls(prov);
       const v = input.value.trim();

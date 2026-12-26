@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v13-blindage">
+<meta name="cartel-ai-version" content="v14-max">
 <title>Cartel AI — chat multi-modèles</title>
-<meta name="description" content="Cartel AI : chat multi-modèles, deux accès configurables, modèles chargés avec tes propres clés API.">
+<meta name="description" content="Cartel AI : chat multi-modèles, trois accès configurables, modèles chargés avec tes propres clés API.">
 <style>
 /* Socle critique anti-cache : même sans aucun CSS externe,
    aucune icône géante, aucun contrôle natif brut, fond sombre garanti. */
@@ -20,7 +20,7 @@ svg{width:20px;height:20px;flex:0 0 auto}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .code-line{display:flex}.code-line .ln{flex:0 0 42px;text-align:right;padding-right:18px}
 </style>
-<!-- Cartel AI v13 — CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
+<!-- Cartel AI v14 — CSS intégral inline : le rendu ne dépend d'aucun fichier externe,
      impossible à désynchroniser par le cache ou un déploiement partiel. -->
 <style>
 /* Cartel AI — reproduction fidèle de la référence approuvée (image-900cbaab)
@@ -579,6 +579,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
             <select id="provider-select" aria-label="Accès du chat principal" title="Accès">
               <option value="standard" selected>Standard</option>
               <option value="pro">Pro</option>
+              <option value="max">Max</option>
             </select><span aria-hidden="true">▾</span></label>
           <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
             <span id="model-btn-name">cartel/qwen4-35b-a3b-uncensored</span>
@@ -623,6 +624,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
           <select id="side-provider-select" aria-label="Accès du chat latéral" title="Accès latéral">
             <option value="standard" selected>Standard</option>
             <option value="pro">Pro</option>
+            <option value="max">Max</option>
           </select><span aria-hidden="true">▾</span></label>
         <button id="side-model-btn" class="model-btn small" aria-haspopup="dialog" title="Modèle du chat latéral">
           <span id="side-model-name">cartel/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
@@ -649,6 +651,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
     <div class="provider-tabs" role="tablist" aria-label="Accès">
       <button class="chip active" data-provider-tab="standard" role="tab">Cartel Standard</button>
       <button class="chip" data-provider-tab="pro" role="tab">Cartel Pro</button>
+      <button class="chip" data-provider-tab="max" role="tab">Cartel Max</button>
     </div>
     <p id="model-source" class="muted"></p>
     <label class="search-box"><span class="ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span><input id="model-search" type="search" placeholder="Rechercher un modèle…" aria-label="Rechercher un modèle"></label>
@@ -665,11 +668,11 @@ body.guest-mode #guest-quota-top{display:inline-flex}
 </div>
 
 <!-- Réglages clés API : une clé par accès -->
-<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clés API Cartel Standard et Cartel Pro">
+<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clés API Cartel Standard, Cartel Pro et Cartel Max">
   <div class="modal-card">
     <div class="modal-head"><h2>Clés API</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
     <p class="muted">Une clé par accès, stockée uniquement dans ce navigateur
-      (localStorage), jamais affichée en clair après saisie. Les deux accès
+      (localStorage), jamais affichée en clair après saisie. Les trois accès
       passent par le serveur de cette app, qui transmet ta clé sans la stocker
       ni la journaliser. Pense à les ressaisir sur chaque appareil.</p>
     <section class="key-section" aria-label="Clé API Cartel Standard">
@@ -701,6 +704,23 @@ body.guest-mode #guest-quota-top{display:inline-flex}
         <button id="pro-btn-save-key" class="btn-primary">Enregistrer</button>
         <button id="pro-btn-test-key" class="btn-ghost">Tester la clé</button>
         <button id="pro-btn-delete-key" class="btn-danger-ghost">Supprimer la clé</button>
+      </div>
+    </section>
+    <hr>
+    <section class="key-section" aria-label="Clé API Cartel Max">
+      <h3>Cartel Max</h3>
+      <p class="muted">Troisième clé d’accès : 108 modèles gratuits pendant la
+        période de lancement, jusqu’au 1er janvier 2027 (facturation ensuite,
+        limites gratuites non publiées). Colle ta clé, puis choisis Max dans la
+        barre de saisie.</p>
+      <label class="field"><span>Clé API Cartel Max</span>
+        <input id="max-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Colle ta clé ici">
+      </label>
+      <p id="max-key-status" class="muted"></p>
+      <div class="row">
+        <button id="max-btn-save-key" class="btn-primary">Enregistrer</button>
+        <button id="max-btn-test-key" class="btn-ghost">Tester la clé</button>
+        <button id="max-btn-delete-key" class="btn-danger-ghost">Supprimer la clé</button>
       </div>
     </section>
   </div>
@@ -745,6 +765,6 @@ body.guest-mode #guest-quota-top{display:inline-flex}
   </form>
 </div>
 
-<script src="/app.js?v=13"></script>
+<script src="/app.js?v=14"></script>
 </body>
 </html>

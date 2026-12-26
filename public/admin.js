@@ -1,5 +1,5 @@
 'use strict';
-/* Cartel AI — dashboard admin v13.
+/* Cartel AI — dashboard admin v14.
    Rendu stable : les cartes utilisateurs sont créées une fois puis mises
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.
@@ -367,7 +367,9 @@ function renderSettings(stats) {
   $('#set-max-concurrent').value = s.maxConcurrent;
   $('#set-access-standard').checked = s.allowedAccess.standard;
   $('#set-access-pro').checked = s.allowedAccess.pro;
+  $('#set-access-max').checked = !!(s.allowedAccess && s.allowedAccess.max);
   $('#set-models').value = s.allowedModels.join('\n');
+  $('#set-models-max').value = (s.allowedModelsMax || []).join('\n');
 }
 function renderStats(stats) {
   if (!stats) return;
@@ -387,6 +389,7 @@ function renderStats(stats) {
   const config = stats.config || {};
   $('#config-standard').textContent = config.standardKeyPresent ? 'Présente ✓' : 'Absente';
   $('#config-pro').textContent = config.proKeyPresent ? 'Présente ✓' : 'Absente';
+  $('#config-max').textContent = config.maxKeyPresent ? 'Présente ✓' : 'Absente';
   $('#config-guest').textContent = config.guestConfigured ? 'Oui ✓' : 'Non';
   $('#config-data').textContent = config.dataReady ? 'Oui ✓' : 'Problème détecté';
 
@@ -672,8 +675,10 @@ $('#settings-form').addEventListener('submit', async (event) => {
     allowedAccess: {
       standard: $('#set-access-standard').checked,
       pro: $('#set-access-pro').checked,
+      max: $('#set-access-max').checked,
     },
     allowedModels: $('#set-models').value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean),
+    allowedModelsMax: $('#set-models-max').value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean),
   };
   try {
     const stats = await api('/api/admin/settings', {
