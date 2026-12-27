@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v14-max">
+<meta name="cartel-ai-version" content="v15-messages">
 <title>Cartel AI — chat multi-modèles</title>
 <meta name="description" content="Cartel AI : chat multi-modèles, trois accès configurables, modèles chargés avec tes propres clés API.">
 <style>
@@ -462,8 +462,8 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
 }
 body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!important}
 /* ---------- Mode invité : aucun réglage propriétaire visible ---------- */
-body.guest-mode #btn-settings,body.guest-mode #profile,body.guest-mode #access-badge,
-body.guest-mode .provider-wrap,body.guest-mode .provider-tabs{display:none!important}
+body.guest-mode #btn-settings,body.guest-mode #profile,body.guest-mode #access-badge{display:none!important}
+.provider-tabs .chip:disabled,.provider-wrap select:disabled{opacity:.42;cursor:not-allowed}
 .guest-card{display:flex;align-items:center;gap:13px;width:100%;text-align:left;
   background:var(--panel);border:1px solid var(--line-soft);border-radius:15px;padding:14px 15px}
 .guest-card .guest-txt{flex:1;min-width:0}.guest-card strong{display:block;font-size:15.5px}
@@ -529,13 +529,13 @@ body.guest-mode #guest-quota-top{display:inline-flex}
       </button>
       <div class="profile" id="profile" title="Session : 0 tokens">
         <span class="avatar-user" aria-hidden="true">D</span>
-        <span class="profile-txt"><strong>Dark</strong><small>Standard · Pro</small></span>
+        <span class="profile-txt"><strong>Dark</strong><small>Standard · Pro · Max</small></span>
         <span class="chev" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg></span>
       </div>
-      <section id="guest-quota" class="guest-quota" hidden aria-label="Quota de tokens">
-        <div class="guest-quota-head"><strong>Quota tokens</strong><span class="guest-quota-live"><i></i>En direct</span><span id="guest-quota-percent">0 %</span></div>
+      <section id="guest-quota" class="guest-quota" hidden aria-label="Messages restants">
+        <div class="guest-quota-head"><strong>Messages</strong><span id="guest-quota-percent">—</span></div>
         <div class="guest-quota-bar" aria-hidden="true"><i id="guest-quota-fill"></i></div>
-        <small id="guest-quota-text">Chargement du quota…</small>
+        <small id="guest-quota-text">Chargement…</small>
       </section>
       <div id="guest-card" class="guest-card" hidden>
         <span class="avatar-user" id="guest-avatar" aria-hidden="true">I</span>
@@ -551,7 +551,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
     <header id="topbar">
       <button id="btn-open-sidebar" class="icon-btn" aria-label="Afficher ou masquer la barre latérale" aria-controls="sidebar" aria-expanded="true" title="Barre latérale (Ctrl+B)"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
       <span id="conv-title-top" class="conv-title-top"></span>
-      <span id="guest-quota-top" hidden aria-label="Quota de tokens restant"><span id="guest-quota-top-value">Quota…</span><small>restants</small></span>
+      <span id="guest-quota-top" hidden aria-label="Messages restants"><span id="guest-quota-top-value">—</span><small>messages restants</small></span>
       <div class="top-actions">
         <button id="btn-conv-settings" class="icon-btn round" title="Prompt système et paramètres de cette conversation" aria-label="Paramètres de la conversation">···</button>
         <button id="btn-toggle-side" class="icon-btn round" title="Afficher ou masquer le chat latéral" aria-label="Chat latéral"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg></button>
@@ -709,7 +709,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
     <hr>
     <section class="key-section" aria-label="Clé API Cartel Max">
       <h3>Cartel Max</h3>
-      <p class="muted">Troisième clé d’accès : 108 modèles gratuits pendant la
+      <p class="muted">Troisième clé d’accès : 105 modèles gratuits pendant la
         période de lancement, jusqu’au 1er janvier 2027 (facturation ensuite,
         limites gratuites non publiées). Colle ta clé, puis choisis Max dans la
         barre de saisie.</p>
@@ -765,6 +765,6 @@ body.guest-mode #guest-quota-top{display:inline-flex}
   </form>
 </div>
 
-<script src="/app.js?v=14"></script>
+<script src="/app.js?v=15"></script>
 </body>
 </html>

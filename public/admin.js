@@ -1,5 +1,5 @@
 'use strict';
-/* Cartel AI — dashboard admin v14.
+/* Cartel AI — dashboard admin v15.
    Rendu stable : les cartes utilisateurs sont créées une fois puis mises
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.
@@ -18,7 +18,7 @@ let currentStats = null;
 let activeFilter = 'all';
 let searchText = '';
 const guestCards = new Map(); // id -> { el, refs, signature }
-const editDrafts = new Map(); // id -> { name, tokenQuota }
+const editDrafts = new Map(); // id -> { name, messageQuota }
 const editingGuests = new Set();
 const busyGuests = new Set();
 let confirmResolver = null;
@@ -146,12 +146,12 @@ function setLiveState(state, text) {
 }
 
 function guestTitle(guest) {
-  return guest.kind === 'named' ? (guest.name || 'Invité') : 'Accès commun ' + guest.shortId;
+  return guest.kind === 'named' ? (guest.name || 'Invité') : 'Invité ' + guest.shortId;
 }
 function statusLabel(guest) {
   if (guest.codeStatus === 'revoked') return 'Révoqué';
   if (guest.kind !== 'named') return 'Code commun';
-  return { pending: 'Code en attente', used: 'Code utilisé' }[guest.codeStatus] || guest.codeStatus || 'Actif';
+  return { pending: 'En attente', used: 'Actif' }[guest.codeStatus] || 'Actif';
 }
 function matchesFilter(guest) {
   if (activeFilter === 'active' && guest.codeStatus === 'revoked') return false;
@@ -175,19 +175,19 @@ function createGuestCard(guest) {
         <div class="pills">
           <span class="pill offline" data-ref="online-pill">Hors ligne</span>
           <span class="pill used" data-ref="status-pill">Actif</span>
-          <span class="pill generating" data-ref="generating-pill" hidden>Génération…</span>
+          <span class="pill generating" data-ref="generating-pill" hidden>Réponse…</span>
         </div>
       </div>
     </div>
     <div class="quota-box">
-      <div class="quota-head"><strong>Quota tokens</strong><span data-ref="quota-percent">0 %</span></div>
+      <div class="quota-head"><strong>Messages</strong><span data-ref="quota-percent">0 %</span></div>
       <div class="quota-numbers"><b data-ref="quota-remaining">0</b><span data-ref="quota-detail">restants</span></div>
       <div class="quota-bar" aria-hidden="true"><i data-ref="quota-fill"></i></div>
       <div class="quota-meta" data-ref="quota-meta"></div>
     </div>
     <div class="metrics">
       <div class="metric"><b data-ref="messages-today">0</b><span>messages aujourd’hui</span></div>
-      <div class="metric"><b data-ref="tokens-today">0</b><span>tokens aujourd’hui</span></div>
+      <div class="metric"><b data-ref="messages-remaining">0</b><span>messages restants</span></div>
       <div class="metric"><b data-ref="messages-total">0</b><span>messages au total</span></div>
     </div>
     <div class="guest-dates" data-ref="dates"></div>
@@ -196,14 +196,14 @@ function createGuestCard(guest) {
       <div class="edit-grid">
         <label class="field"><span>Nom</span>
           <input type="text" maxlength="60" data-edit-name aria-label="Nom de l’invité"></label>
-        <label class="field"><span>Quota en tokens</span>
-          <input type="number" min="1" max="100000000" step="1" data-edit-quota aria-label="Quota en tokens"></label>
+        <label class="field"><span>Nombre de messages</span>
+          <input type="number" min="1" max="1000000" step="1" data-edit-quota aria-label="Nombre de messages"></label>
       </div>
       <div class="quick-actions">
-        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="10000">+10 000</button>
-        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="50000">+50 000</button>
-        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="100000">+100 000</button>
-        <button class="btn-ghost btn-small" type="button" data-action="reset-tokens">Réinitialiser l’usage tokens</button>
+        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="10">+10</button>
+        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="50">+50</button>
+        <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="100">+100</button>
+        <button class="btn-ghost btn-small" type="button" data-action="reset-messages">Réinitialiser les messages utilisés</button>
       </div>
       <div class="actions">
         <button class="btn-primary btn-small" type="button" data-action="save-edit">Enregistrer</button>
@@ -228,7 +228,7 @@ function renderGuestActions(record, guest) {
   const named = guest.kind === 'named';
   const revoked = guest.codeStatus === 'revoked';
   const buttons = [];
-  if (named) buttons.push(actionButton('edit', editingGuests.has(guest.id) ? 'Fermer l’édition' : 'Modifier', 'btn-ghost'));
+  buttons.push(actionButton('edit', editingGuests.has(guest.id) ? 'Fermer l’édition' : 'Modifier', 'btn-ghost'));
   if (revoked && named) buttons.push(actionButton('restore', 'Rétablir', 'btn-soft'));
   if (named && !revoked && (guest.codeStatus === 'pending' || !guest.hasSession)) {
     buttons.push(actionButton('regenerate', guest.codeStatus === 'pending' ? 'Régénérer le code' : 'Nouveau code', 'btn-ghost'));
@@ -252,57 +252,46 @@ function updateGuestCard(guest) {
   const title = guestTitle(guest);
   refs.avatar.textContent = title.trim().charAt(0).toUpperCase() || 'I';
   refs.name.textContent = title;
-  refs.sub.textContent = named
-    ? 'Invitation personnelle · ' + guest.shortId
-    : 'Appareil connecté par code commun · ' + guest.shortId;
+  refs.sub.textContent = named ? 'Code personnel' : 'Code commun';
   refs['online-pill'].className = 'pill ' + (guest.online ? 'online' : 'offline');
   refs['online-pill'].textContent = guest.online ? 'En ligne' : 'Hors ligne';
   refs['status-pill'].className = 'pill ' + (guest.codeStatus || 'used');
   refs['status-pill'].textContent = statusLabel(guest);
   refs['generating-pill'].hidden = !guest.generating;
 
-  if (named) {
-    const percent = Math.min(100, Math.max(0, Number(guest.tokenQuotaPercent) || 0));
-    refs['quota-percent'].textContent = String(percent).replace('.', ',') + ' % utilisés';
-    animateNumber(refs['quota-remaining'], guest.tokensRemaining);
-    refs['quota-detail'].textContent = 'tokens restants sur ' + fmtInt(guest.tokenQuota);
+  {
+    const total = Math.max(1, Number(guest.messageQuota) || 100);
+    const used = Math.max(0, Number(guest.messagesUsed) || 0);
+    const remaining = Math.max(0, Number(guest.messagesRemaining) || 0);
+    const percent = Math.min(100, Math.max(0,
+      Number(guest.messageQuotaRemainingPercent) || (remaining / total) * 100));
+    refs['quota-percent'].textContent = fmtInt(remaining) + ' / ' + fmtInt(total);
+    animateNumber(refs['quota-remaining'], remaining);
+    refs['quota-detail'].textContent = 'messages restants';
     const fill = refs['quota-fill'];
     fill.style.width = percent + '%';
-    fill.className = guest.tokensRemaining <= 0 ? 'empty' : (percent >= 80 ? 'low' : '');
-    refs['quota-meta'].textContent = fmtInt(guest.tokensUsed) + ' utilisés' +
-      (Number(guest.estimatedTokensUsed) > 0
-        ? ' · dont ' + fmtInt(guest.estimatedTokensUsed) + ' estimés' : '') +
-      (revoked ? ' · accès coupé, quota conservé' : '');
-  } else {
-    refs['quota-percent'].textContent = 'Sans quota personnel';
-    refs['quota-remaining'].textContent = '∞';
-    delete refs['quota-remaining'].dataset.numericValue;
-    refs['quota-detail'].textContent = 'code commun, limites quotidiennes seulement';
-    refs['quota-fill'].style.width = '0%';
-    refs['quota-meta'].textContent = revoked
-      ? 'Appareil révoqué. Supprime-le ou laisse-le comme historique.'
-      : 'Crée une invitation nommée pour attribuer un quota personnel.';
+    fill.className = remaining <= 0 ? 'empty' : (percent <= 20 ? 'low' : '');
+    refs['quota-meta'].textContent = fmtInt(used) + ' utilisés' +
+      (revoked ? ' · accès coupé' : '');
   }
-
   animateNumber(refs['messages-today'], guest.messagesToday);
-  animateNumber(refs['tokens-today'], guest.tokensToday || 0);
+  animateNumber(refs['messages-remaining'], guest.messagesRemaining || 0);
   animateNumber(refs['messages-total'], guest.totalMessages);
   refs.dates.innerHTML =
-    (named ? 'Invitation créée' : 'Première activité') + ' : ' + esc(formatDate(guest.createdAt)) + '<br>' +
-    'Dernière activité : ' + esc(formatDate(guest.lastSeenAt)) + ' (' + esc(relativeTime(guest.lastSeenAt)) + ')' +
-    (guest.codeUsedAt ? '<br>Code utilisé : ' + esc(formatDate(guest.codeUsedAt)) : '') +
-    (guest.revokedAt ? '<br>Révoqué : ' + esc(formatDate(guest.revokedAt)) : '') +
-    (guest.restoredAt ? '<br>Rétabli : ' + esc(formatDate(guest.restoredAt)) : '');
+    'Créé le ' + esc(formatDate(guest.createdAt)) + '<br>' +
+    'Dernière activité : ' + esc(relativeTime(guest.lastSeenAt)) +
+    (guest.revokedAt ? '<br>Révoqué le ' + esc(formatDate(guest.revokedAt)) : '');
 
   const editing = editingGuests.has(guest.id);
   refs['edit-panel'].hidden = !editing;
+  refs.editName.closest('.field').hidden = !named;
   if (editing) {
     const draft = editDrafts.get(guest.id) || {};
     if (document.activeElement !== refs.editName) {
       refs.editName.value = draft.name != null ? draft.name : (guest.name || '');
     }
     if (document.activeElement !== refs.editQuota) {
-      refs.editQuota.value = draft.tokenQuota != null ? draft.tokenQuota : guest.tokenQuota;
+      refs.editQuota.value = draft.messageQuota != null ? draft.messageQuota : guest.messageQuota;
     }
   }
   renderGuestActions(record, guest);
@@ -340,8 +329,8 @@ function renderGuests(stats) {
       list.appendChild(empty);
     }
     empty.textContent = stats.guests.length
-      ? 'Aucun invité ne correspond à ce filtre ou à cette recherche.'
-      : 'Aucun invité pour le moment. Crée une invitation nommée dans le panneau de droite.';
+      ? 'Aucun invité trouvé.'
+      : 'Aucun invité pour le moment.';
     empty.hidden = false;
   } else if (empty) {
     empty.hidden = true;
@@ -378,12 +367,12 @@ function renderStats(stats) {
   animateNumber($('#stat-generations'), stats.activeGenerations);
   $('#stat-concurrency').textContent = 'maximum ' + stats.settings.maxConcurrent;
   $('#stat-guests').textContent = fmtInt(stats.registeredGuests) + ' / ' + fmtInt(stats.maxGuests);
-  $('#stat-guests-sub').textContent = fmtInt(stats.revokedGuests || 0) + ' révoqué(s) conservé(s) dans l’historique';
+  $('#stat-guests-sub').textContent = fmtInt(stats.revokedGuests || 0) + ' révoqués';
   animateNumber($('#stat-messages'), stats.messagesToday);
   $('#stat-global-limit').textContent = 'limite globale ' + fmtInt(stats.settings.dailyGlobal);
-  animateNumber($('#stat-tokens'), stats.tokensToday || 0);
-  $('#stat-tokens-sub').textContent = 'quota restant total : ' + fmtInt(stats.totalTokensRemaining || 0);
-  $('#updated-at').textContent = 'Actualisé à ' + new Date(stats.now || Date.now())
+  animateNumber($('#stat-tokens'), stats.totalMessagesRemaining || 0);
+  $('#stat-tokens-sub').textContent = 'sur ' + fmtInt(stats.totalMessageQuota || 0) + ' messages';
+  $('#updated-at').textContent = 'Mis à jour à ' + new Date(stats.now || Date.now())
     .toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
   const config = stats.config || {};
@@ -391,7 +380,7 @@ function renderStats(stats) {
   $('#config-pro').textContent = config.proKeyPresent ? 'Présente ✓' : 'Absente';
   $('#config-max').textContent = config.maxKeyPresent ? 'Présente ✓' : 'Absente';
   $('#config-guest').textContent = config.guestConfigured ? 'Oui ✓' : 'Non';
-  $('#config-data').textContent = config.dataReady ? 'Oui ✓' : 'Problème détecté';
+  $('#config-data').textContent = config.dataReady ? 'Oui ✓' : 'Problème';
 
   renderGuests(stats);
   renderSettings(stats);
@@ -485,7 +474,7 @@ $('#guest-list').addEventListener('input', (event) => {
   const id = card.dataset.guestId;
   const draft = editDrafts.get(id) || {};
   if (event.target.matches('[data-edit-name]')) draft.name = event.target.value;
-  if (event.target.matches('[data-edit-quota]')) draft.tokenQuota = event.target.value;
+  if (event.target.matches('[data-edit-quota]')) draft.messageQuota = event.target.value;
   editDrafts.set(id, draft);
 });
 $('#guest-list').addEventListener('click', async (event) => {
@@ -500,7 +489,7 @@ $('#guest-list').addEventListener('click', async (event) => {
       if (editingGuests.has(guest.id)) editingGuests.delete(guest.id);
       else {
         editingGuests.add(guest.id);
-        editDrafts.set(guest.id, { name: guest.name || '', tokenQuota: guest.tokenQuota });
+        editDrafts.set(guest.id, { name: guest.name || '', messageQuota: guest.messageQuota });
       }
       renderGuests(currentStats);
       return;
@@ -512,9 +501,9 @@ $('#guest-list').addEventListener('click', async (event) => {
       return;
     }
     if (action === 'quota-add') {
-      const draft = editDrafts.get(guest.id) || { name: guest.name, tokenQuota: guest.tokenQuota };
-      draft.tokenQuota = Math.min(100000000,
-        Math.max(1, Number(draft.tokenQuota) || guest.tokenQuota || 0) + Number(button.dataset.amount));
+      const draft = editDrafts.get(guest.id) || { name: guest.name, messageQuota: guest.messageQuota };
+      draft.messageQuota = Math.min(1000000,
+        Math.max(1, Number(draft.messageQuota) || guest.messageQuota || 0) + Number(button.dataset.amount));
       editDrafts.set(guest.id, draft);
       renderGuests(currentStats);
       return;
@@ -522,29 +511,29 @@ $('#guest-list').addEventListener('click', async (event) => {
     if (action === 'save-edit') {
       const draft = editDrafts.get(guest.id) || {};
       const name = String(draft.name == null ? guest.name : draft.name).trim();
-      const tokenQuota = Number(draft.tokenQuota == null ? guest.tokenQuota : draft.tokenQuota);
-      if (name && name !== guest.name) {
+      const messageQuota = Number(draft.messageQuota == null ? guest.messageQuota : draft.messageQuota);
+      if (guest.kind === 'named' && name && name !== guest.name) {
         await guestAction(guest, 'rename', { body: { name } });
       }
       const latest = currentStats.guests.find((item) => item.id === guest.id) || guest;
-      if (tokenQuota !== latest.tokenQuota) {
-        await guestAction(latest, 'quota', { body: { tokenQuota } });
+      if (messageQuota !== latest.messageQuota) {
+        await guestAction(latest, 'quota', { body: { messageQuota } });
       }
       editingGuests.delete(guest.id);
       editDrafts.delete(guest.id);
       if (currentStats) renderGuests(currentStats);
-      setMessage('Invité mis à jour. Le nouveau quota est visible en direct chez l’invité.');
+      setMessage('Invité mis à jour.');
       return;
     }
     if (action === 'restore') {
       if (!await askConfirm('Rétablir ' + guestTitle(guest) + ' ?',
-        'Son quota et son historique sont conservés. Si son code avait déjà été utilisé, un nouveau code à usage unique sera généré et affiché une seule fois.',
+        'Ses messages sont conservés. Un nouveau code peut être affiché une seule fois.',
         'Rétablir')) return;
       const data = await guestAction(guest, 'restore');
       if (data && data.invitationCode) {
         showInvitationCode(data.guest, data.invitationCode);
       } else {
-        setMessage('Invité rétabli. Son code en attente fonctionne à nouveau.');
+        setMessage('Invité rétabli.');
       }
       return;
     }
@@ -560,31 +549,31 @@ $('#guest-list').addEventListener('click', async (event) => {
     }
     if (action === 'disconnect') {
       if (!await askConfirm('Déconnecter ' + guestTitle(guest) + ' ?',
-        'Sa session actuelle sera coupée. Son quota et son historique restent conservés.',
+        'Il sera déconnecté. Ses messages sont conservés.',
         'Déconnecter')) return;
       await guestAction(guest, 'disconnect');
       setMessage('Invité déconnecté.');
       return;
     }
-    if (action === 'reset-tokens') {
-      if (!await askConfirm('Réinitialiser les tokens utilisés ?',
-        'Le compteur d’usage de cet invité repartira à zéro et tout son quota redeviendra disponible.',
+    if (action === 'reset-messages') {
+      if (!await askConfirm('Réinitialiser les messages utilisés ?',
+        'Tous ses messages redeviendront disponibles.',
         'Réinitialiser')) return;
-      await guestAction(guest, 'reset-tokens');
-      setMessage('Usage tokens réinitialisé en direct.');
+      await guestAction(guest, 'reset-messages');
+      setMessage('Messages réinitialisés.');
       return;
     }
     if (action === 'revoke') {
       if (!await askConfirm('Révoquer ' + guestTitle(guest) + ' ?',
-        'Sa session sera coupée immédiatement. Il restera visible dans le dashboard et pourra être rétabli ou supprimé.',
+        'Son accès sera coupé. Tu pourras le rétablir ou le supprimer.',
         'Révoquer')) return;
       await guestAction(guest, 'revoke');
-      setMessage('Invité révoqué. Il reste rétablissable dans la liste.');
+      setMessage('Invité révoqué.');
       return;
     }
     if (action === 'delete') {
       if (!await askConfirm('Supprimer définitivement ' + guestTitle(guest) + ' ?',
-        'Son invitation, son quota et son historique seront effacés du dashboard. Cette action est irréversible.',
+        'Cette action est définitive.',
         'Supprimer définitivement')) return;
       await guestAction(guest, 'delete');
       setMessage('Invité supprimé définitivement.');
@@ -634,7 +623,7 @@ $('#create-guest-form').addEventListener('submit', async (event) => {
       method: 'POST',
       body: JSON.stringify({
         name: $('#new-guest-name').value,
-        tokenQuota: Number($('#new-guest-quota').value),
+        messageQuota: Number($('#new-guest-quota').value),
       }),
     });
     $('#new-guest-name').value = '';
@@ -687,7 +676,7 @@ $('#settings-form').addEventListener('submit', async (event) => {
     });
     settingsDirty = false;
     renderStats(stats);
-    setMessage('Réglages enregistrés et appliqués immédiatement.');
+    setMessage('Réglages enregistrés.');
   } catch (error) {
     $('#settings-error').textContent = error.message;
   }
@@ -701,14 +690,14 @@ $('#code-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({ code: $('#new-guest-code').value }),
     });
     $('#new-guest-code').value = '';
-    setMessage('Code commun changé. Les invitations personnelles ne sont pas concernées.');
+    setMessage('Code commun changé.');
   } catch (error) {
     $('#code-error').textContent = error.message;
   }
 });
 $('#btn-revoke-all').addEventListener('click', async () => {
   if (!await askConfirm('Révoquer tous les invités ?',
-    'Toutes les sessions seront coupées. Les invités nommés resteront visibles et pourront être rétablis un par un.',
+    'Tous les accès seront coupés.',
     'Tout révoquer')) return;
   try {
     renderStats(await api('/api/admin/guests/revoke-all', { method: 'POST', body: '{}' }));
@@ -717,11 +706,11 @@ $('#btn-revoke-all').addEventListener('click', async () => {
 });
 $('#btn-reset-usage').addEventListener('click', async () => {
   if (!await askConfirm('Réinitialiser l’usage du jour ?',
-    'Les compteurs de messages et de tokens du jour repartiront à zéro. Les quotas personnels cumulés ne sont pas effacés.',
+    'Les messages du jour repartiront à zéro.',
     'Réinitialiser')) return;
   try {
     renderStats(await api('/api/admin/usage/reset', { method: 'POST', body: '{}' }));
-    setMessage('Usage du jour réinitialisé.');
+    setMessage('Messages du jour réinitialisés.');
   } catch (error) { setMessage(error.message, true); }
 });
 
@@ -733,7 +722,7 @@ $('#btn-reset-usage').addEventListener('click', async () => {
     startEvents();
   } catch (error) {
     showLogin(error.status === 503
-      ? 'Le dashboard n’est pas encore configuré côté serveur.'
+      ? 'Le dashboard n’est pas encore prêt.'
       : '');
   }
 })();

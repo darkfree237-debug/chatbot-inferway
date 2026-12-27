@@ -161,7 +161,12 @@ let modalProvider = activeProvider;
 function modelsFor(provider) { return modelsByProvider[provider] || []; }
 function defaultModelFor(provider) {
   const list = modelsFor(provider);
-  return providerInfo(provider).defaultModel || (list.length ? list[0].id : '');
+  const preferred = providerInfo(provider).defaultModel;
+  if (GUEST_MODE) {
+    return list.some((model) => model.id === preferred)
+      ? preferred : (list.length ? list[0].id : '');
+  }
+  return preferred || (list.length ? list[0].id : '');
 }
 let conversations = loadConversations();
 let activeId = localStorage.getItem(LS_ACTIVE) || (conversations[0] && conversations[0].id) || null;
@@ -410,7 +415,7 @@ function renderConvList() {
       row.setAttribute('role', 'button'); row.tabIndex = 0;
       row.innerHTML = '<span class="conv-ico">' + CHAT_ICO + '</span>' +
         '<span class="conv-txt"><span class="t" title="' + esc(c.title) + '">' + esc(c.title) + '</span>' +
-        '<span class="sub">' + esc((GUEST_MODE ? '' : providerInfo(providerOf(c)).label + ' · ') + (shortModel(c.model) || 'modèle à choisir')) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
+        '<span class="sub">' + esc(providerInfo(providerOf(c)).label + ' · ' + (shortModel(c.model) || 'modèle à choisir')) + ' · ' + relTime(c.updatedAt) + '</span></span>' +
         '<button class="dots" aria-label="Options de la conversation" aria-haspopup="menu">···</button>';
       const open = () => { activeId = c.id; saveConversations(); renderAll(); closeSidebarMobile(); };
       row.addEventListener('click', (e) => { if (!e.target.closest('.dots,.conv-menu')) open(); });
@@ -462,13 +467,11 @@ function renderWelcome() {
     <div class="hero">
       <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
       <h1>Cartel AI</h1>
-      <p>Bienvenue dans ton espace invité. Tes conversations restent sur cet appareil,
-      dans une session séparée. Choisis un modèle autorisé dans la barre de saisie,
-      puis pose ta première question.</p>
+      <p>Choisis Standard, Pro ou Max, puis un modèle. Pose ta question.</p>
       <div class="cards">
-        <div class="card"><b>1 · Aucune inscription</b><span>Ton code personnel connecte cet appareil une seule fois. Ta session reste ensuite mémorisée pendant la durée autorisée.</span></div>
-        <div class="card"><b>2 · Quota visible</b><span>Ton quota en tokens, ton utilisation et ton restant sont affichés dans la barre latérale et mis à jour après chaque réponse.</span></div>
-        <div class="card"><b>3 · Discute</b><span>Streaming, code copiable, images si le modèle les accepte et chat latéral pour explorer le contexte.</span></div>
+        <div class="card"><b>Messages</b><span>Tes messages restants sont affichés à gauche et en haut.</span></div>
+        <div class="card"><b>Modèles</b><span>Les modèles sont séparés en Standard, Pro et Max.</span></div>
+        <div class="card"><b>Discussion</b><span>Code copiable, images et chat latéral sont disponibles.</span></div>
       </div>
     </div>` : '';
     return;
@@ -478,7 +481,7 @@ function renderWelcome() {
       <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
       <h1>Cartel AI</h1>
       <p>Trois accès, un seul chat : <b>Cartel Standard</b>, <b>Cartel Pro</b> et
-      <b>Cartel Max</b> (108 modèles gratuits pendant la période de lancement,
+      <b>Cartel Max</b> (105 modèles gratuits pendant la période de lancement,
       jusqu’au 1er janvier 2027). Choisis l’accès
       et le modèle dans la barre de saisie, change en cours de conversation, compare les réponses,
       garde ton historique, et pose tes questions de contexte dans le chat latéral, avec son
@@ -507,9 +510,9 @@ function reasoningHtml(reasoning, open) {
 }
 function metaBadges(m) {
   const out = [];
-  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc((!GUEST_MODE && m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model)) + '</span>');
-  if (m.usage) out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_TOKENS + '</span>' + fmtInt(m.usage.total) + ' tokens</span>');
-  if (typeof m.cost === 'number') {
+  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc((m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model)) + '</span>');
+  if (!GUEST_MODE && m.usage) out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_TOKENS + '</span>' + fmtInt(m.usage.total) + ' tokens</span>');
+  if (!GUEST_MODE && typeof m.cost === 'number') {
     const free = isFree(m.model, m.provider);
     out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_COST + '</span>' + (free && m.cost === 0 ? '0,00 $ · gratuit' : '≈ ' + fmtCost(m.cost)) + '</span>');
   }
@@ -599,7 +602,7 @@ function renderModelButton() {
   $('#model-btn-name').textContent = id
     ? (window.innerWidth <= 640 ? shortModel(id) : displayModelId(id)) : 'Choisir un modèle';
   $('#model-btn').title = GUEST_MODE
-    ? (id ? 'Choisir un modèle autorisé — actuel : ' + displayModelId(id) : 'Choisir un modèle autorisé')
+    ? (id ? 'Modèle ' + providerInfo(prov).label + ' : ' + displayModelId(id) : 'Choisir un modèle ' + providerInfo(prov).label)
     : (id
       ? 'Choisir le modèle ' + providerInfo(prov).label + ' — actuel : ' + displayModelId(id)
       : 'Choisir le modèle ' + providerInfo(prov).label + ' — ajoute ta clé pour charger la liste');
@@ -624,7 +627,7 @@ function renderModelButton() {
     if (sideProvSel) sideProvSel.value = side.provider;
     $('#side-model-name').textContent = side.model ? shortModel(side.model) : 'Choisir un modèle';
     $('#side-model-btn').title = GUEST_MODE
-      ? (side.model ? 'Modèle autorisé du chat latéral — actuel : ' + displayModelId(side.model)
+      ? (side.model ? 'Modèle ' + providerInfo(side.provider).label + ' du chat latéral : ' + displayModelId(side.model)
         : 'Modèle du chat latéral — à choisir')
       : (side.model
         ? 'Modèle du chat latéral (' + providerInfo(side.provider).label + ') — actuel : ' + displayModelId(side.model)
@@ -637,7 +640,7 @@ function renderSession() {
   const prof = $('#profile');
   if (prof) prof.title = 'Session : ' + fmtInt(sessionTokens) + ' tokens · ' + fmtCost(sessionCost);
 }
-function renderAll() { renderConvList(); renderWelcome(); renderMessages(); renderModelButton(); renderSession(); renderTopTitle(); renderSide(); }
+function renderAll() { renderAccessOptions(); renderConvList(); renderWelcome(); renderMessages(); renderModelButton(); renderSession(); renderTopTitle(); renderSide(); }
 
 function showError(text, retryFn) {
   const b = $('#error-banner');
@@ -667,7 +670,7 @@ function applyGuestPayload(data) {
   if (data.guest) renderGuestQuota(data.guest);
   if (data.available === false && data.authenticated && guestEnabledKnown) {
     guestEnabledKnown = false;
-    showError('L’accès invité est temporairement coupé par l’administrateur.');
+    showError('L’accès invité est coupé pour le moment.');
   } else if (data.available !== false) {
     guestEnabledKnown = true;
   }
@@ -686,49 +689,64 @@ function renderGuestQuota(profile) {
     lastGuestQuotaSignature = '';
     return;
   }
+  const total = Math.max(1, Math.floor(Number(guest.messageQuota) || 100));
+  const used = Math.max(0, Math.floor(Number(guest.messagesUsed) || 0));
+  const remaining = Math.max(0, Math.floor(
+    Number.isFinite(Number(guest.messagesRemaining))
+      ? Number(guest.messagesRemaining) : total - used));
+  const remainingPercent = Math.min(100, Math.max(0,
+    Number.isFinite(Number(guest.messageQuotaRemainingPercent))
+      ? Number(guest.messageQuotaRemainingPercent) : (remaining / total) * 100));
   const topQuota = $('#guest-quota-top');
   const topQuotaValue = $('#guest-quota-top-value');
-  if (topQuota) topQuota.hidden = !(guest && guest.kind === 'named');
-  if (topQuotaValue && guest && guest.kind === 'named') {
-    topQuotaValue.textContent = fmtInt(guest.tokensRemaining) + ' tokens';
-  }
-  const quotaSignature = guest
-    ? [guest.name, guest.tokenQuota, guest.tokensUsed, guest.tokensRemaining].join('|') : '';
-  if (quota && quotaSignature && quotaSignature !== lastGuestQuotaSignature &&
-      lastGuestQuotaSignature) {
+  if (topQuota) topQuota.hidden = false;
+  if (topQuotaValue) topQuotaValue.textContent = fmtInt(remaining);
+  const quotaSignature = [guest.name, total, used, remaining].join('|');
+  if (quota && quotaSignature !== lastGuestQuotaSignature && lastGuestQuotaSignature) {
     quota.classList.remove('quota-pulse');
     void quota.offsetWidth;
     quota.classList.add('quota-pulse');
     setTimeout(() => quota.classList.remove('quota-pulse'), 700);
   }
   lastGuestQuotaSignature = quotaSignature;
-  const name = guest.kind === 'named' && guest.name ? guest.name : 'Accès invité';
+  const name = guest.kind === 'named' && guest.name ? guest.name : 'Invité';
   const nameEl = $('#guest-name');
   const avatar = $('#guest-avatar');
   const subtitle = $('#guest-subtitle');
   if (nameEl) nameEl.textContent = name;
   if (avatar) avatar.textContent = name.trim().charAt(0).toUpperCase() || 'I';
-  if (subtitle) subtitle.textContent = guest.kind === 'named'
-    ? 'Invitation personnelle · session privée'
-    : 'Code commun · session privée sur cet appareil';
+  if (subtitle) subtitle.textContent = fmtInt(remaining) + ' messages restants';
   if (!quota) return;
   quota.hidden = false;
   const percentEl = $('#guest-quota-percent');
   const fill = $('#guest-quota-fill');
   const text = $('#guest-quota-text');
-  if (guest.kind === 'named' && Number.isFinite(guest.tokenQuota)) {
-    const percent = Math.min(100, Math.max(0, Number(guest.tokenQuotaPercent) || 0));
-    if (percentEl) percentEl.textContent = String(percent).replace('.', ',') + ' %';
-    if (fill) fill.style.width = percent + '%';
-    if (text) text.textContent = fmtInt(guest.tokensUsed) + ' / ' + fmtInt(guest.tokenQuota) +
-      ' tokens utilisés · ' + fmtInt(guest.tokensRemaining) + ' restants' +
-      (Number(guest.estimatedTokensUsed) > 0
-        ? ' · estimation incluse quand l’usage exact n’est pas retourné' : '');
-  } else {
-    if (percentEl) percentEl.textContent = 'Code commun';
-    if (fill) fill.style.width = '0%';
-    if (text) text.textContent = 'Aucun quota personnel en tokens. Limites quotidiennes de messages appliquées.';
+  if (percentEl) percentEl.textContent = fmtInt(remaining) + ' / ' + fmtInt(total);
+  if (fill) fill.style.width = remainingPercent + '%';
+  if (text) text.textContent = fmtInt(used) + ' utilisés · ' +
+    fmtInt(remaining) + ' restants';
+}
+function guestAccessAvailable(access) {
+  return !GUEST_MODE || modelsFor(access).length > 0;
+}
+function firstGuestAccess() {
+  return ['standard', 'pro', 'max'].find((access) => modelsFor(access).length) || 'standard';
+}
+function renderAccessOptions() {
+  for (const select of [$('#provider-select'), $('#side-provider-select')]) {
+    if (!select) continue;
+    for (const option of select.options) {
+      const available = guestAccessAvailable(option.value);
+      option.disabled = !available;
+      option.hidden = GUEST_MODE && !available;
+    }
   }
+  document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
+    const available = guestAccessAvailable(tab.dataset.providerTab);
+    tab.disabled = !available;
+    tab.hidden = GUEST_MODE && !available;
+    tab.setAttribute('aria-selected', tab.dataset.providerTab === modalProvider ? 'true' : 'false');
+  });
 }
 function showGuestLogin(message) {
   if (!GUEST_MODE) return;
@@ -811,6 +829,7 @@ async function fetchGuestModels() {
   if (Array.isArray(data.data)) guestAuthorizedModels = data.data;
   guestModelsLive = true;
   ensureGuestModelSelection();
+  renderAccessOptions();
   return true;
 }
 function stopGuestEvents() {
@@ -835,7 +854,7 @@ function startGuestEvents() {
     stopGuestHeartbeat();
     guestProfile = null;
     renderGuestQuota(null);
-    showGuestLogin('Ta session invité a été révoquée ou supprimée. Entre un nouveau code d’accès.');
+    showGuestLogin('Entre un nouveau code d’accès.');
   };
   source.addEventListener('revoked', revoked);
   source.addEventListener('deleted', revoked);
@@ -861,7 +880,7 @@ async function guestHeartbeat() {
     if (error.status === 401) {
       stopGuestEvents();
       stopGuestHeartbeat();
-      showGuestLogin('Ta session invité a expiré ou a été révoquée. Entre à nouveau le code d’accès.');
+      showGuestLogin('Entre à nouveau ton code d’accès.');
     }
   }
 }
@@ -883,7 +902,7 @@ async function afterGuestLogin(data) {
   try {
     await fetchGuestModels();
   } catch (error) {
-    showError(error.message || 'Impossible de charger les modèles autorisés.');
+    showError(error.message || 'Impossible de charger les modèles.');
   }
   renderAll();
 }
@@ -894,12 +913,12 @@ async function checkGuestSession() {
     const data = await guestJson('/api/guest/me');
     if (!data.authenticated) {
       showGuestLogin(data.available === false
-        ? 'L’accès invité est temporairement indisponible.' : '');
+        ? 'L’accès invité est indisponible pour le moment.' : '');
       return;
     }
     await afterGuestLogin(data);
   } catch {
-    showGuestLogin('Impossible de vérifier ta session invité. Vérifie ta connexion puis recharge la page.');
+    showGuestLogin('Impossible de vérifier ton accès. Vérifie ta connexion puis recharge la page.');
   }
 }
 
@@ -952,30 +971,23 @@ async function fetchModels(provider) {
 }
 
 function renderModelList() {
+  if (GUEST_MODE && !modelsFor(modalProvider).length) modalProvider = firstGuestAccess();
   const prov = modalProvider;
   const info = providerInfo(prov);
-  const list0 = GUEST_MODE
-    ? ['standard', 'pro', 'max'].flatMap((access) =>
-        modelsFor(access).map((model) => Object.assign({}, model, { guestAccess: access })))
-    : modelsFor(prov);
+  const list0 = modelsFor(prov);
   const q = ($('#model-search').value || '').toLowerCase();
   const fam = $('#family-filter').value;
   const conv = activeConv();
-  const currentAccess = modelTarget === 'side' && conv ? sideProviderOf(conv)
-    : (conv ? providerOf(conv) : prov);
-  const current = GUEST_MODE
-    ? (modelTarget === 'side' && conv ? ensureSide(conv).model : (conv ? conv.model : ''))
-    : (modelTarget === 'side' && conv
-      ? (sideProviderOf(conv) === prov ? ensureSide(conv).model : '')
-      : (conv && providerOf(conv) === prov ? conv.model : ''));
+  const current = modelTarget === 'side' && conv
+    ? (sideProviderOf(conv) === prov ? ensureSide(conv).model : '')
+    : (conv && providerOf(conv) === prov ? conv.model : '');
   document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.providerTab === prov);
   });
+  renderAccessOptions();
   $('#model-source').textContent = GUEST_MODE
-    ? (list0.length
-      ? list0.length + ' modèle' + (list0.length > 1 ? 's' : '') + ' autorisé' +
-        (list0.length > 1 ? 's' : '') + ' pour ton accès invité.'
-      : 'Aucun modèle autorisé n’est disponible pour le moment.')
+    ? (list0.length ? list0.length + ' modèle' + (list0.length > 1 ? 's' : '') + ' ' + info.label + '.'
+      : 'Aucun modèle ' + info.label + ' pour le moment.')
     : (liveByProvider[prov]
     ? list0.length + ' modèles ' + info.label + ' chargés en direct avec ta clé.'
     : (errorByProvider[prov]
@@ -1012,7 +1024,7 @@ function renderModelList() {
     return true;
   }).sort((a, b) => {
     // Recherche : correspondance exacte d'abord, puis préfixe, puis
-    // regroupement par famille et nom (lisible avec 108 modèles).
+    // regroupement par famille et nom (lisible avec 105 modèles).
     const score = (m) => {
       if (!q) return 0;
       const label = String(m.label || '').toLowerCase();
@@ -1028,12 +1040,12 @@ function renderModelList() {
     : '<p class="muted">' + (list0.length
       ? 'Aucun modèle ne correspond aux filtres.'
       : (GUEST_MODE
-        ? 'Aucun modèle autorisé n’est disponible pour le moment.'
+        ? 'Aucun modèle pour le moment.'
         : 'Aucun modèle chargé. Ajoute ta clé ' + info.label + ', puis clique « Actualiser ».')) + '</p>';
   for (const m of items) {
     const btn = document.createElement('button');
-    btn.className = 'model-item' + (m.id === current && (!GUEST_MODE || m.guestAccess === currentAccess) ? ' selected' : '');
-    const tags = [GUEST_MODE && m.guestAccess ? providerInfo(m.guestAccess).label : '',
+    btn.className = 'model-item' + (m.id === current ? ' selected' : '');
+    const tags = [
       m.family, m.ctx ? 'contexte ' + m.ctx : '',
       m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '']
       .filter(Boolean).join(' · ');
@@ -1050,7 +1062,7 @@ function renderModelList() {
       '<span class="price">' + price + '</span>';
     btn.addEventListener('click', () => {
       const c = ensureConv();
-      const itemProv = GUEST_MODE ? m.guestAccess : prov;
+      const itemProv = prov;
       if (modelTarget === 'side') {
         const side = ensureSide(c);
         side.provider = itemProv; side.model = m.id;
@@ -1058,10 +1070,7 @@ function renderModelList() {
         const oldProv = providerOf(c);
         if ((oldProv !== itemProv || (c.model && c.model !== m.id)) &&
             c.messages.some((x) => x.role !== 'notice')) {
-          c.messages.push({ role: 'notice', content: GUEST_MODE
-            ? 'Changement de modèle  ' + (c.model ? displayModelId(c.model) : '—') +
-              '  →  ' + displayModelId(m.id)
-            : 'Changement de modèle  ' +
+          c.messages.push({ role: 'notice', content: 'Changement de modèle  ' +
               providerInfo(oldProv).label + ' · ' + (c.model ? displayModelId(c.model) : '—') + '  →  ' +
               info.label + ' · ' + displayModelId(m.id) });
         }
@@ -1685,18 +1694,22 @@ function init() {
   $('#side-model-btn').addEventListener('click', () => openModelPicker('side'));
   document.querySelectorAll('[data-provider-tab]').forEach((tab) => {
     tab.addEventListener('click', async () => {
-      if (GUEST_MODE) return;
+      if (tab.disabled) return;
       modalProvider = tab.dataset.providerTab;
       $('#family-filter').value = '';
       renderModelList();
-      if (getKey(modalProvider) && !liveByProvider[modalProvider]) {
+      if (!GUEST_MODE && getKey(modalProvider) && !liveByProvider[modalProvider]) {
         try { await fetchModels(modalProvider); renderModelButton(); } catch { /* erreur dans la modale */ }
         renderModelList();
       }
     });
   });
   const switchProvider = async (target, prov) => {
-    if (GUEST_MODE) return;
+    if (GUEST_MODE && !modelsFor(prov).length) {
+      showError('Aucun modèle ' + providerInfo(prov).label + ' pour le moment.');
+      renderAll();
+      return;
+    }
     const conv = ensureConv();
     if (target === 'side') {
       const side = ensureSide(conv);
@@ -1718,7 +1731,7 @@ function init() {
     }
     conv.updatedAt = Date.now();
     saveConversations(); renderAll();
-    if (getKey(prov) && !liveByProvider[prov]) {
+    if (!GUEST_MODE && getKey(prov) && !liveByProvider[prov]) {
       try { await fetchModels(prov); } catch (e) { showError(e.message); }
       // Après chargement Cartel Pro, modèle par défaut = premier modèle réel si vide.
       if (target === 'side') {

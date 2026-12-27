@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v14-max">
+<meta name="cartel-ai-version" content="v15-messages">
 <title>Cartel AI — Administration</title>
 <style>
 :root{--bg:#07090f;--panel:#10131d;--panel2:#151a28;--panel3:#1c2233;--line:#232b40;
@@ -195,7 +195,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
   <header class="top">
     <div class="brand">
       <span class="logo" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></span>
-      <div><h1>Cartel AI</h1><p>Administration des invités, quotas et limites</p></div>
+      <div><h1>Cartel AI</h1><p>Invités et messages</p></div>
     </div>
     <div class="top-actions">
       <span id="live-pill" class="live-pill connecting" role="status"><i class="live-dot"></i><span id="live-status">Connexion…</span></span>
@@ -205,33 +205,33 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
 
   <section id="login-card" class="card login" aria-labelledby="login-title">
     <h2 id="login-title">Connexion admin</h2>
-    <p class="muted">Entre ton mot de passe d’administration. Cette session est séparée de l’accès invité et de tes conversations.</p>
+    <p class="muted">Entre ton mot de passe.</p>
     <form id="login-form">
       <label class="field"><span>Mot de passe admin</span>
         <input id="admin-password" type="password" autocomplete="current-password" required>
       </label>
       <p id="login-error" class="error" role="alert"></p>
-      <button class="btn-primary" type="submit" style="width:100%">Ouvrir le dashboard</button>
+      <button class="btn-primary" type="submit" style="width:100%">Ouvrir</button>
     </form>
   </section>
 
   <div id="dashboard" hidden>
     <section class="stats" aria-label="Statistiques en temps réel">
       <article class="stat"><div class="label">En ligne maintenant</div>
-        <div class="value" id="stat-online">0</div><div class="sub">activité il y a moins de 45 secondes</div></article>
-      <article class="stat"><div class="label">Générations en cours</div>
+        <div class="value" id="stat-online">0</div><div class="sub">connectés</div></article>
+      <article class="stat"><div class="label">Réponses en cours</div>
         <div class="value" id="stat-generations">0</div><div class="sub" id="stat-concurrency">maximum 3</div></article>
-      <article class="stat"><div class="label">Places utilisées</div>
-        <div class="value" id="stat-guests">0 / 10</div><div class="sub" id="stat-guests-sub">invitations actives / maximum</div></article>
+      <article class="stat"><div class="label">Invités</div>
+        <div class="value" id="stat-guests">0 / 10</div><div class="sub" id="stat-guests-sub">sur le maximum</div></article>
       <article class="stat"><div class="label">Messages aujourd’hui</div>
         <div class="value" id="stat-messages">0</div><div class="sub" id="stat-global-limit">limite globale 200</div></article>
-      <article class="stat"><div class="label">Tokens aujourd’hui</div>
-        <div class="value" id="stat-tokens">0</div><div class="sub" id="stat-tokens-sub">quota restant total : 0</div></article>
+      <article class="stat"><div class="label">Messages restants</div>
+        <div class="value" id="stat-tokens">0</div><div class="sub" id="stat-tokens-sub">au total</div></article>
     </section>
 
     <div class="dashboard-head">
-      <div><h2>Gestion des utilisateurs</h2>
-        <p>Quota en direct, rétablissement, modification, régénération et suppression.</p></div>
+      <div><h2>Invités</h2>
+        <p>Messages, accès et codes.</p></div>
       <span id="updated-at" class="updated">En attente de données…</span>
     </div>
     <p id="dashboard-message" class="success" role="status" hidden></p>
@@ -240,7 +240,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
       <section class="card" aria-labelledby="guests-title">
         <div class="section-title">
           <div><h2 id="guests-title">Invités</h2>
-            <p>Les révoqués restent visibles, clairement marqués, et peuvent être rétablis ou supprimés.</p></div>
+            <p>Les invités révoqués restent dans la liste.</p></div>
         </div>
         <div class="toolbar">
           <label class="search">
@@ -259,7 +259,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
         <hr>
         <div class="actions">
           <button id="btn-revoke-all" class="btn-danger" type="button">Révoquer tous les invités</button>
-          <button id="btn-reset-usage" class="btn-ghost" type="button">Réinitialiser l’usage du jour</button>
+          <button id="btn-reset-usage" class="btn-ghost" type="button">Réinitialiser les messages du jour</button>
         </div>
       </section>
 
@@ -267,19 +267,19 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
         <section class="card" aria-labelledby="create-title">
           <div class="section-title">
             <div><h2 id="create-title">Nouvel invité</h2>
-              <p>Nom, quota en tokens et code personnel aléatoire à usage unique.</p></div>
+              <p>Nom, nombre de messages et code à usage unique.</p></div>
           </div>
           <form id="create-guest-form">
             <label class="field"><span>Nom de l’invité</span>
               <input id="new-guest-name" type="text" maxlength="60" autocomplete="off" placeholder="Ex. Amina" required></label>
-            <label class="field"><span>Quota en tokens</span>
-              <input id="new-guest-quota" type="number" min="1" max="100000000" step="1" value="100000" required></label>
+            <label class="field"><span>Nombre de messages</span>
+              <input id="new-guest-quota" type="number" min="1" max="1000000" step="1" value="100" required></label>
             <p id="create-guest-error" class="error" role="alert"></p>
-            <button class="btn-primary" type="submit" style="width:100%">Créer et générer le code</button>
+            <button class="btn-primary" type="submit" style="width:100%">Créer l’invité</button>
           </form>
           <div id="invitation-code-panel" class="code-once" hidden>
             <strong>Code d’invitation de <span id="invitation-code-name"></span></strong>
-            <p class="muted small">Copie-le maintenant : il ne sera plus affiché. Il connecte un seul appareil, une seule fois.</p>
+            <p class="muted small">Copie-le maintenant. Il ne sera plus affiché.</p>
             <code id="invitation-code-value"></code>
             <div class="actions" style="margin-top:0">
               <button id="btn-copy-invitation" class="btn-primary btn-small" type="button">Copier le code</button>
@@ -294,37 +294,37 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
     <div class="admin-grid">
         <section class="card" aria-labelledby="settings-title">
           <div class="section-title">
-            <div><h2 id="settings-title">Limites et accès</h2>
-              <p>Appliqués immédiatement, sans recharger les sessions invitées.</p></div>
+            <div><h2 id="settings-title">Réglages</h2>
+              <p>Les changements sont appliqués tout de suite.</p></div>
           </div>
           <form id="settings-form">
             <label class="check"><input id="set-enabled" type="checkbox">
-              <span>Accès invité activé<small>Décoche pour couper immédiatement les nouvelles générations invitées.</small></span></label>
+              <span>Accès invité<small>Décoche pour couper les réponses des invités.</small></span></label>
             <label class="check"><input id="set-shared-code-enabled" type="checkbox">
-              <span>Code commun activé<small>Accès générique hérité, sans quota personnel. Le désactiver bloque les nouvelles connexions génériques.</small></span></label>
+              <span>Code commun<small>Les invités entrent avec le même code.</small></span></label>
             <div class="form-grid">
-              <label class="field"><span>Nombre maximum de personnes / appareils</span>
+              <label class="field"><span>Nombre maximum d’invités</span>
                 <input id="set-max-guests" type="number" min="1" max="1000" step="1" required></label>
               <label class="field"><span>Durée de session (jours)</span>
                 <input id="set-session-days" type="number" min="1" max="365" step="1" required></label>
               <label class="field"><span>Messages par invité et par jour</span>
                 <input id="set-daily-guest" type="number" min="1" max="10000" step="1" required></label>
-              <label class="field"><span>Messages invités globaux par jour</span>
+              <label class="field"><span>Messages par jour, tous les invités</span>
                 <input id="set-daily-global" type="number" min="1" max="100000" step="1" required></label>
-              <label class="field"><span>Tokens maximum par réponse</span>
+              <label class="field"><span>Longueur maximale des réponses</span>
                 <input id="set-max-tokens" type="number" min="16" max="65536" step="1" required></label>
-              <label class="field"><span>Générations simultanées maximum</span>
+              <label class="field"><span>Réponses en même temps</span>
                 <input id="set-max-concurrent" type="number" min="1" max="50" step="1" required></label>
             </div>
             <label class="check"><input id="set-access-standard" type="checkbox">
-              <span>Autoriser Cartel Standard<small>Accès invité par défaut.</small></span></label>
+              <span>Cartel Standard<small>Visible par les invités.</small></span></label>
             <label class="check"><input id="set-access-pro" type="checkbox">
-              <span>Autoriser Cartel Pro<small>À activer seulement si sa clé serveur et ses modèles sont prêts.</small></span></label>
+              <span>Cartel Pro<small>Visible par les invités.</small></span></label>
             <label class="check"><input id="set-access-max" type="checkbox">
-              <span>Autoriser Cartel Max<small>108 modèles gratuits pendant la période de lancement, jusqu’au 1er janvier 2027. Nécessite la clé serveur Cartel Max.</small></span></label>
-            <label class="field"><span>Modèles autorisés Standard / Pro, un par ligne</span>
+              <span>Cartel Max<small>105 modèles gratuits jusqu’au 1er janvier 2027.</small></span></label>
+            <label class="field"><span>Modèles Standard / Pro, un par ligne</span>
               <textarea id="set-models" rows="5" spellcheck="false" required></textarea></label>
-            <label class="field"><span>Modèles autorisés Cartel Max, un par ligne (identifiants publics cartel/…, ou * pour les 108 modèles)</span>
+            <label class="field"><span>Modèles Cartel Max, un par ligne (* pour les 105)</span>
               <textarea id="set-models-max" rows="5" spellcheck="false" required></textarea></label>
             <p id="settings-error" class="error" role="alert"></p>
             <button class="btn-primary" type="submit" style="width:100%">Enregistrer les réglages</button>
@@ -332,8 +332,8 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
         </section>
       <div class="stack">
         <section class="card" aria-labelledby="shared-code-title">
-          <h2 id="shared-code-title" style="font-size:20px;margin:0 0 4px">Code commun hérité</h2>
-          <p class="muted small">Changer le code bloque les nouvelles connexions génériques avec l’ancien code. Les invitations personnelles ne sont pas concernées.</p>
+          <h2 id="shared-code-title" style="font-size:20px;margin:0 0 4px">Code commun</h2>
+          <p class="muted small">L’ancien code ne fonctionnera plus pour les nouvelles connexions.</p>
           <form id="code-form">
             <label class="field"><span>Nouveau code commun</span>
               <input id="new-guest-code" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
@@ -343,14 +343,14 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
           </form>
         </section>
         <section class="card" aria-labelledby="config-title">
-          <h2 id="config-title" style="font-size:20px;margin:0 0 4px">Configuration serveur</h2>
-          <p class="muted small">Présence seulement : aucune clé ni aucun secret n’est affiché ici.</p>
+          <h2 id="config-title" style="font-size:20px;margin:0 0 4px">Clés et accès</h2>
+          <p class="muted small">Aucune clé n’est affichée ici.</p>
           <div class="config">
-            <div><b id="config-standard">—</b><span>Clé Cartel Standard côté serveur</span></div>
-            <div><b id="config-pro">—</b><span>Clé Cartel Pro côté serveur</span></div>
-            <div><b id="config-max">—</b><span>Clé Cartel Max côté serveur</span></div>
-            <div><b id="config-guest">—</b><span>Accès invité configuré</span></div>
-            <div><b id="config-data">—</b><span>Données admin lisibles et persistées</span></div>
+            <div><b id="config-standard">—</b><span>Clé Cartel Standard</span></div>
+            <div><b id="config-pro">—</b><span>Clé Cartel Pro</span></div>
+            <div><b id="config-max">—</b><span>Clé Cartel Max</span></div>
+            <div><b id="config-guest">—</b><span>Accès invité</span></div>
+            <div><b id="config-data">—</b><span>Données enregistrées</span></div>
           </div>
         </section>
       </div>
@@ -369,6 +369,6 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
-<script src="/admin.js?v=14"></script>
+<script src="/admin.js?v=15"></script>
 </body>
 </html>
