@@ -216,7 +216,7 @@ test('mode invité + dashboard admin, amont mocké', async () => {
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.9.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.0.0' });
 
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
@@ -226,7 +226,7 @@ test('mode invité + dashboard admin, amont mocké', async () => {
     assert.match(r.text, /Code d’accès invité/);
     r = await request(app, null, '/admin');
     assert.equal(r.status, 200);
-    assert.match(r.text, /Administration des invités, quotas et limites/);
+    assert.match(r.text, /Invités et messages/);
 
     // Proxy propriétaire toujours présent et fermé sans clé.
     r = await request(app, null, '/api/proxy/chat', {
@@ -482,7 +482,7 @@ test('sans configuration env : propriétaire OK, invité/admin fermés', async (
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.9.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.0.0' });
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
     assert.match(r.text, /Cartel AI/);
@@ -605,7 +605,7 @@ test('origine derrière proxy : hôte interne + X-Forwarded-Host public', async 
   }
 });
 
-test('v11 invités nommés, code unique, quota tokens et compatibilité', async () => {
+test('v15 invités nommés, code unique, quota messages et compatibilité', async () => {
   const captured = [];
   const mock = await startMockUpstream(captured);
   const mockPort = mock.address().port;
@@ -639,16 +639,16 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
     assert.equal(r.status, 200, r.text);
 
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: '', tokenQuota: 12 },
+      method: 'POST', body: { name: '', messageQuota: 3 },
     });
     assert.equal(r.status, 400);
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: 'Amina', tokenQuota: 0 },
+      method: 'POST', body: { name: 'Amina', messageQuota: 0 },
     });
     assert.equal(r.status, 400);
 
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: 'Amina', tokenQuota: 12 },
+      method: 'POST', body: { name: 'Amina', messageQuota: 3 },
     });
     assert.equal(r.status, 201, r.text);
     const aminaId = r.json.guest.id;
@@ -656,9 +656,9 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
     assert.match(firstCode, /^CARTEL-[A-Z0-9]{8}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     assert.equal(r.json.guest.name, 'Amina');
     assert.equal(r.json.guest.codeStatus, 'pending');
-    assert.equal(r.json.guest.tokenQuota, 12);
-    assert.equal(r.json.guest.tokensUsed, 0);
-    assert.equal(r.json.guest.tokensRemaining, 12);
+    assert.equal(r.json.guest.messageQuota, 3);
+    assert.equal(r.json.guest.messagesUsed, 0);
+    assert.equal(r.json.guest.messagesRemaining, 3);
     assert.equal(r.json.stats.registeredGuests, 1);
 
     let dataText = fs.readFileSync(path.join(dataDir, 'cartel-admin.json'), 'utf8');
@@ -686,7 +686,7 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
     // Vue invité minimisée v13 : ni statut de code ni identifiant interne.
     assert.equal(r.json.guest.codeStatus, undefined);
     assert.equal(r.json.guest.id, undefined);
-    assert.equal(r.json.guest.tokensRemaining, 12);
+    assert.equal(r.json.guest.messagesRemaining, 3);
 
     // Même appareil déjà connecté : pas une seconde consommation.
     r = await request(app, amina, '/api/guest/login', {
@@ -700,42 +700,41 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
     assert.equal(r.status, 403);
     assert.equal(r.json.error.code, 'guest_invitation_used');
 
-    // Usage mocké = 5 tokens par génération. Quota 12 : 5, 10, puis 15
-    // (dépassement de la génération en cours), ensuite blocage.
-    for (const expectedUsed of [5, 10, 15]) {
+    // Quota de 3 messages : 1, 2, 3, ensuite blocage.
+    for (const expectedUsed of [1, 2, 3]) {
       r = await request(app, amina, '/api/guest/chat', { method: 'POST', body: chatBody });
       assert.equal(r.status, 200, r.text);
       r = await request(app, amina, '/api/guest/heartbeat', { method: 'POST', body: {} });
       assert.equal(r.status, 200);
-      assert.equal(r.json.guest.tokensUsed, expectedUsed);
-      assert.equal(r.json.guest.tokensRemaining, Math.max(0, 12 - expectedUsed));
+      assert.equal(r.json.guest.messagesUsed, expectedUsed);
+      assert.equal(r.json.guest.messagesRemaining, Math.max(0, 3 - expectedUsed));
     }
     const callsBeforeBlock = captured.filter((c) => c.url === '/v1/chat/completions').length;
     r = await request(app, amina, '/api/guest/chat', { method: 'POST', body: chatBody });
     assert.equal(r.status, 429);
-    assert.equal(r.json.error.code, 'guest_token_quota_exhausted');
+    assert.equal(r.json.error.code, 'guest_message_quota_exhausted');
     assert.equal(captured.filter((c) => c.url === '/v1/chat/completions').length, callsBeforeBlock);
 
     // Augmenter le quota débloque immédiatement.
     r = await request(app, admin, '/api/admin/guests/' + aminaId + '/quota', {
-      method: 'POST', body: { tokenQuota: 20 },
+      method: 'POST', body: { messageQuota: 4 },
     });
     assert.equal(r.status, 200, r.text);
     let summary = r.json.guests.find((g) => g.id === aminaId);
-    assert.equal(summary.tokensUsed, 15);
-    assert.equal(summary.tokensRemaining, 5);
+    assert.equal(summary.messagesUsed, 3);
+    assert.equal(summary.messagesRemaining, 1);
     r = await request(app, amina, '/api/guest/chat', {
       method: 'POST', body: Object.assign({}, chatBody, { stream: false }),
     });
     assert.equal(r.status, 200, r.text);
     r = await request(app, amina, '/api/guest/me');
-    assert.equal(r.json.guest.tokensUsed, 20);
-    assert.equal(r.json.guest.tokensRemaining, 0);
+    assert.equal(r.json.guest.messagesUsed, 4);
+    assert.equal(r.json.guest.messagesRemaining, 0);
 
     // Bob : révocation avant usage, régénération, déconnexion, révocation
     // après usage puis nouveau code, quota conservé.
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: 'Bob', tokenQuota: 100 },
+      method: 'POST', body: { name: 'Bob', messageQuota: 100 },
     });
     assert.equal(r.status, 201, r.text);
     const bobId = r.json.guest.id;
@@ -772,7 +771,7 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
     summary = r.json.guests.find((g) => g.id === bobId);
     assert.equal(summary.codeStatus, 'used');
     assert.equal(summary.hasSession, false);
-    assert.equal(summary.tokenQuota, 100);
+    assert.equal(summary.messageQuota, 100);
 
     // Code commun : session existante conservée si désactivé, nouvelle
     // connexion générique bloquée, invitations personnelles intactes.
@@ -781,7 +780,8 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
     });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.guest.kind, 'shared');
-    assert.equal(r.json.guest.tokenQuota, null);
+    assert.equal(r.json.guest.messageQuota, 100);
+    assert.equal(r.json.guest.messagesRemaining, 100);
     r = await request(app, admin, '/api/admin/settings', {
       method: 'PUT', body: { sharedCodeEnabled: false },
     });
@@ -817,13 +817,13 @@ test('v11 invités nommés, code unique, quota tokens et compatibilité', async 
   }
 });
 
-test('v14 interface : blindage, copie exacte, quota temps réel, barre repliable, dashboard stable, accès Max', () => {
+test('v15 interface : catégories invité, messages, blindage, copie exacte, barre repliable, dashboard, accès Max', () => {
   const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
   const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  assert.match(index, /v14-max/);
-  assert.match(index, /\/app\.js\?v=14/);
+  assert.match(index, /v15-messages/);
+  assert.match(index, /\/app\.js\?v=15/);
   assert.match(index, /data-provider-tab="max"/);
   assert.match(index, /id="max-key-input"/);
   assert.match(index, /<option value="max">Max<\/option>/);
@@ -840,8 +840,8 @@ test('v14 interface : blindage, copie exacte, quota temps réel, barre repliable
   assert.match(appJs, /renderGuestQuota/);
   assert.ok(!appJs.includes("code ? code.textContent : ''"),
     'ancien bouton Copier basé sur le texte rendu encore présent');
-  assert.match(adminHtml, /v14-max/);
-  assert.match(adminHtml, /\/admin\.js\?v=14/);
+  assert.match(adminHtml, /v15-messages/);
+  assert.match(adminHtml, /\/admin\.js\?v=15/);
   assert.match(adminHtml, /id="set-access-max"/);
   assert.match(adminHtml, /id="set-models-max"/);
   assert.match(adminJs, /allowedModelsMax/);
@@ -850,7 +850,7 @@ test('v14 interface : blindage, copie exacte, quota temps réel, barre repliable
   assert.match(adminHtml, /id="set-shared-code-enabled"/);
   assert.match(adminJs, /\/api\/admin\/guests/);
   assert.match(adminJs, /regenerate-code/);
-  assert.match(adminJs, /tokensRemaining/);
+  assert.match(adminJs, /messagesRemaining/);
   assert.match(index, /id="guest-quota-top"/);
   assert.match(appJs, /new EventSource\('\/api\/guest\/events'\)/);
   assert.match(appJs, /guestEventRetryDelay/);
@@ -862,9 +862,19 @@ test('v14 interface : blindage, copie exacte, quota temps réel, barre repliable
   assert.match(adminJs, /data-action="restore"|action === 'restore'/);
   assert.match(adminJs, /action === 'delete'/);
   assert.match(adminJs, /guestAction\(guest, 'rename'/);
-  assert.match(adminJs, /reset-tokens/);
+  assert.match(adminJs, /reset-messages/);
   assert.ok(!adminJs.includes('list.innerHTML = stats.guests.map'),
     'ancien rendu dashboard qui reconstruisait toute la liste encore présent');
+  assert.ok(!index.includes('body.guest-mode .provider-wrap'),
+    'sélecteurs accès encore masqués chez l’invité');
+  assert.ok(!index.includes('body.guest-mode .provider-tabs'),
+    'onglets catégories encore masqués chez l’invité');
+  assert.match(appJs, /renderAccessOptions/);
+  assert.match(appJs, /messagesRemaining/);
+  assert.match(index, /Messages restants|messages restants/);
+  assert.ok(!appJs.includes('quota attribué'));
+  assert.ok(!adminJs.includes('Quota tokens'));
+  assert.ok(!index.includes('Quota tokens'));
 });
 
 async function readSseUntil(response, needle, timeoutMs) {
@@ -889,14 +899,14 @@ async function readSseUntil(response, needle, timeoutMs) {
   return text;
 }
 
-test('v12 quota 100000 décompté, temps réel, gestion complète et réparation', async () => {
+test('v15 migration quota, messages temps réel et gestion complète', async () => {
   const captured = [];
   const mock = await startMockUpstream(captured);
   const mockPort = mock.address().port;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-v12-test-'));
   const now = Date.now();
-  // Données v11 corrompues : invité nommé avec quota 0. La migration v12
-  // doit le réparer au défaut dashboard sans écraser un quota positif.
+  // Anciennes données : quota tokens invalide. La migration v15 donne
+  // 100 messages, usage repris depuis les messages déjà envoyés.
   fs.writeFileSync(path.join(dataDir, 'cartel-admin.json'), JSON.stringify({
     version: 2,
     settings: {},
@@ -930,10 +940,10 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
     assert.equal(r.status, 200, r.text);
     r = await request(app, admin, '/api/admin/stats');
     let legacy = r.json.guests.find((g) => g.id === 'legacy123456');
-    assert.equal(legacy.tokenQuota, 100000);
-    assert.equal(legacy.tokensUsed, 7);
-    assert.equal(legacy.tokensRemaining, 99993);
-    assert.ok(legacy.quotaRepairedAt > 0);
+    assert.equal(legacy.messageQuota, 100);
+    assert.equal(legacy.messagesUsed, 2);
+    assert.equal(legacy.messagesRemaining, 98);
+    assert.equal(legacy.tokenQuota, undefined);
     r = await request(app, admin, '/api/admin/guests/legacy123456/delete', {
       method: 'POST', body: {},
     });
@@ -941,14 +951,14 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
     assert.ok(!r.json.guests.some((g) => g.id === 'legacy123456'));
 
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: 'Quota Live', tokenQuota: 100000 },
+      method: 'POST', body: { name: 'Quota Live', messageQuota: 100 },
     });
     assert.equal(r.status, 201, r.text);
     const guestId = r.json.guest.id;
     const code = r.json.invitationCode;
-    assert.equal(r.json.guest.tokenQuota, 100000);
-    assert.equal(r.json.guest.tokensUsed, 0);
-    assert.equal(r.json.guest.tokensRemaining, 100000);
+    assert.equal(r.json.guest.messageQuota, 100);
+    assert.equal(r.json.guest.messagesUsed, 0);
+    assert.equal(r.json.guest.messagesRemaining, 100);
 
     r = await request(app, guest, '/api/guest/login', {
       method: 'POST', body: { code },
@@ -961,14 +971,14 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
       headers: { Cookie: [...guest.cookies.entries()].map(([k, v]) => k + '=' + v).join('; ') },
     });
     assert.equal(guestEvents.status, 200);
-    const quotaEventPromise = readSseUntil(guestEvents, '"tokenQuota":90000');
+    const quotaEventPromise = readSseUntil(guestEvents, '"messageQuota":90');
     r = await request(app, admin, '/api/admin/guests/' + guestId + '/quota', {
-      method: 'POST', body: { tokenQuota: 90000 },
+      method: 'POST', body: { messageQuota: 90 },
     });
     assert.equal(r.status, 200, r.text);
     assert.match(await quotaEventPromise, /event: guest/);
     r = await request(app, admin, '/api/admin/guests/' + guestId + '/quota', {
-      method: 'POST', body: { tokenQuota: 100000 },
+      method: 'POST', body: { messageQuota: 100 },
     });
     assert.equal(r.status, 200, r.text);
 
@@ -985,16 +995,13 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
     const chatCall = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
     assert.deepEqual(chatCall.body.stream_options, { include_usage: true });
     r = await request(app, guest, '/api/guest/me');
-    assert.equal(r.json.guest.tokenQuota, 100000);
-    assert.equal(r.json.guest.tokensUsed, 5);
-    assert.equal(r.json.guest.tokensRemaining, 99995);
-    assert.equal(r.json.guest.tokensToday, 5);
+    assert.equal(r.json.guest.messageQuota, 100);
+    assert.equal(r.json.guest.messagesUsed, 1);
+    assert.equal(r.json.guest.messagesRemaining, 99);
     r = await request(app, admin, '/api/admin/stats');
-    assert.equal(r.json.tokensToday, 5);
-    assert.equal(r.json.totalTokensRemaining, 99995);
+    assert.equal(r.json.totalMessagesRemaining, 99);
 
-    // Amont muet sur l'usage : estimation de secours comptabilisée à part,
-    // jamais un compteur bloqué à 0.
+    // Amont muet sur l'usage : le message accepté compte quand même.
     r = await request(app, admin, '/api/admin/settings', {
       method: 'PUT',
       body: { allowedModels: ['qwen/qwen4-35b-a3b-uncensored', 'no-usage-model'] },
@@ -1009,9 +1016,8 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
     });
     assert.equal(r.status, 200, r.text);
     r = await request(app, guest, '/api/guest/me');
-    assert.ok(r.json.guest.tokensUsed > 5);
-    assert.ok(r.json.guest.estimatedTokensUsed > 0);
-    assert.ok(r.json.guest.tokensRemaining < 99995);
+    assert.equal(r.json.guest.messagesUsed, 2);
+    assert.equal(r.json.guest.messagesRemaining, 98);
 
     // Gestion complète : renommer, réinitialiser, déconnecter, nouveau
     // code, révoquer, rétablir avec nouveau code, supprimer.
@@ -1020,11 +1026,11 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
     });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.guests.find((g) => g.id === guestId).name, 'Quota Renommé');
-    r = await request(app, admin, '/api/admin/guests/' + guestId + '/reset-tokens', {
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/reset-messages', {
       method: 'POST', body: {},
     });
     assert.equal(r.status, 200, r.text);
-    assert.equal(r.json.guests.find((g) => g.id === guestId).tokensUsed, 0);
+    assert.equal(r.json.guests.find((g) => g.id === guestId).messagesUsed, 0);
     r = await request(app, admin, '/api/admin/guests/' + guestId + '/disconnect', {
       method: 'POST', body: {},
     });
@@ -1052,7 +1058,7 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
     });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.guest.codeStatus, 'pending');
-    assert.equal(r.json.guest.tokenQuota, 100000);
+    assert.equal(r.json.guest.messageQuota, 100);
     assert.ok(r.json.invitationCode);
     assert.notEqual(r.json.invitationCode, secondCode);
     const restoredCode = r.json.invitationCode;
@@ -1067,7 +1073,7 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
 
     // Rétablissement d'un code encore en attente : même code réactivé.
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: 'Pending Restore', tokenQuota: 5000 },
+      method: 'POST', body: { name: 'Pending Restore', messageQuota: 50 },
     });
     assert.equal(r.status, 201, r.text);
     const pendingId = r.json.guest.id;
@@ -1085,7 +1091,7 @@ test('v12 quota 100000 décompté, temps réel, gestion complète et réparation
       method: 'POST', body: { code: pendingCode },
     });
     assert.equal(r.status, 200, r.text);
-    assert.equal(r.json.guest.tokensRemaining, 5000);
+    assert.equal(r.json.guest.messagesRemaining, 50);
 
     r = await request(app, admin, '/api/admin/guests/' + pendingId + '/delete', {
       method: 'POST', body: {},
@@ -1124,7 +1130,7 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
   try {
     // Health minimisé, CSP même origine, statique en liste blanche.
     let r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '1.9.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.0.0' });
     assert.match(r.headers.get('content-security-policy'), /connect-src 'self'(;|$)/);
     for (const pathname of ['/server.js', '/package.json', '/README.md',
       '/styles.css', '/data/cartel-admin.json', '/.env', '/public/app.js',
@@ -1133,7 +1139,7 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
       assert.equal(r.status, 404, pathname);
       clean(r.text);
     }
-    r = await request(app, null, '/app.js?v=14');
+    r = await request(app, null, '/app.js?v=141');
     assert.equal(r.status, 200);
     assert.match(r.headers.get('cache-control'), /no-store/);
     clean(r.text);
@@ -1301,7 +1307,7 @@ test('v14 code public : zéro marque, zéro domaine, zéro catalogue client', ()
     'CSP autorise encore un domaine externe');
 });
 
-test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration', async () => {
+test('v14 Cartel Max : 105 modèles, proxy, invité, erreurs neutres, migration', async () => {
   const captured = [];
   const mock = await startMockUpstream(captured);
   const mockPort = mock.address().port;
@@ -1361,7 +1367,7 @@ test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration'
     assert.equal(liveDefault.free, true);
     assert.equal(liveDefault.ctx, '256K');
 
-    // Repli catalogue serveur : exactement 108 modèles gratuits uniques.
+    // Repli catalogue serveur : exactement 105 modèles gratuits uniques.
     r = await request(app, null, '/api/proxy/models', {
       method: 'POST', headers: { Authorization: 'Bearer down-key-123456' },
       body: { access: 'max' },
@@ -1369,8 +1375,8 @@ test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration'
     assert.equal(r.status, 200, r.text);
     clean(r.text);
     assert.equal(r.json.source, 'fallback');
-    assert.equal(r.json.data.length, 108);
-    assert.equal(new Set(r.json.data.map((m) => m.id)).size, 108);
+    assert.equal(r.json.data.length, 105);
+    assert.equal(new Set(r.json.data.map((m) => m.id)).size, 105);
     assert.ok(r.json.data.every((m) => m.id.startsWith('cartel/') && m.free === true));
     assert.ok(r.json.data.some((m) => m.id === 'cartel/glm-5.3-flash'));
     assert.ok(r.json.data.some((m) => m.id === 'cartel/qwen3-8b'));
@@ -1438,7 +1444,7 @@ test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration'
 
     // Invité nommé : modèles Max autorisés, quota décompté en direct.
     r = await request(app, admin, '/api/admin/guests', {
-      method: 'POST', body: { name: 'Invité Max', tokenQuota: 100000 },
+      method: 'POST', body: { name: 'Invité Max', messageQuota: 100 },
     });
     assert.equal(r.status, 201, r.text);
     const invitationCode = r.json.invitationCode;
@@ -1466,8 +1472,8 @@ test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration'
     assert.equal(call.authorization, 'Bearer ' + FAKE.maxKey);
     assert.equal(call.body.stream_options.include_usage, true);
     r = await request(app, guest, '/api/guest/me');
-    assert.equal(r.json.guest.tokensUsed, 5);
-    assert.equal(r.json.guest.tokensRemaining, 99995);
+    assert.equal(r.json.guest.messagesUsed, 1);
+    assert.equal(r.json.guest.messagesRemaining, 99);
 
     // Erreur 429 invitée : message clair, Retry-After, quota non consommé.
     r = await request(app, guest, '/api/guest/chat', {
@@ -1480,16 +1486,100 @@ test('v14 Cartel Max : 108 modèles, proxy, invité, erreurs neutres, migration'
     assert.match(r.json.error.message, /Limite gratuite ou surcharge/);
     assert.equal(r.headers.get('retry-after'), '17');
     r = await request(app, guest, '/api/guest/me');
-    assert.equal(r.json.guest.tokensUsed, 5);
+    assert.equal(r.json.guest.messagesUsed, 1);
     assert.equal(r.json.guest.messagesToday, 1);
 
-    // « * » dans le dashboard autorise les 108 modèles Max aux invités.
+    // « * » dans le dashboard autorise les 105 modèles Max aux invités.
     r = await request(app, admin, '/api/admin/settings', {
       method: 'PUT', body: { allowedModelsMax: ['*'] },
     });
     assert.equal(r.status, 200, r.text);
     clean(r.text);
-    assert.equal(r.json.settings.allowedModelsMax.length, 108);
+    assert.equal(r.json.settings.allowedModelsMax.length, 105);
+  } finally {
+    await stopApp(app);
+    await new Promise((resolve) => mock.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('v15 catégories invité séparées et conversion ancien quota', async () => {
+  const captured = [];
+  const mock = await startMockUpstream(captured);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-v15-test-'));
+  const now = Date.now();
+  fs.writeFileSync(path.join(dataDir, 'cartel-admin.json'), JSON.stringify({
+    version: 4,
+    settings: {
+      allowedAccess: { standard: true, pro: true, max: true },
+      allowedModels: ['qwen/qwen4-35b-a3b-uncensored', 'pro-model'],
+      allowedModelsMax: ['zai-org/GLM-5.3-Flash', 'Qwen/Qwen3-8B', 'deepseek-ai/DeepSeek-V4-Flash-0731'],
+    },
+    guestCodeHash: null,
+    guests: [
+      { id: 'convert12345', kind: 'named', name: 'Converti', tokenQuota: 100000,
+        tokensUsed: 2500, codeHash: null, codeStatus: 'pending',
+        createdAt: now, lastSeenAt: now, expiresAt: null,
+        usage: { date: '2026-01-01', count: 0, tokens: 0 }, totalMessages: 2 },
+      { id: 'shared123456', kind: 'shared', name: null, tokenQuota: null,
+        tokensUsed: 0, codeHash: null, codeStatus: null,
+        createdAt: now, lastSeenAt: now, expiresAt: now + 86400000,
+        usage: { date: '2026-01-01', count: 0, tokens: 0 }, totalMessages: 4 },
+    ],
+    usage: { date: '2026-01-01', count: 0, tokens: 0 },
+  }));
+  const app = await startApp({
+    CARTEL_DATA_DIR: dataDir,
+    CARTEL_TEST_MODE: '1',
+    CARTEL_TEST_UPSTREAM_URL: 'http://127.0.0.1:' + mock.address().port + '/v1',
+    CARTEL_ADMIN_PASSWORD: FAKE.adminPassword,
+    CARTEL_SESSION_SECRET: FAKE.sessionSecret,
+    CARTEL_GUEST_CODE: FAKE.guestCode,
+    CARTEL_STANDARD_API_KEY: FAKE.standardKey,
+    CARTEL_PRO_API_KEY: FAKE.proKey,
+    CARTEL_MAX_API_KEY: FAKE.maxKey,
+  });
+  try {
+    const admin = makeClient();
+    let r = await request(app, admin, '/api/admin/login', {
+      method: 'POST', body: { password: FAKE.adminPassword },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, admin, '/api/admin/stats');
+    const converted = r.json.guests.find((g) => g.id === 'convert12345');
+    assert.equal(converted.messageQuota, 100);
+    assert.equal(converted.messagesUsed, 3);
+    assert.equal(converted.messagesRemaining, 97);
+    const shared = r.json.guests.find((g) => g.id === 'shared123456');
+    assert.equal(shared.messageQuota, 100);
+    assert.equal(shared.messagesUsed, 4);
+    assert.equal(shared.messagesRemaining, 96);
+    assert.equal(r.json.settings.allowedModelsMax.length, 2);
+
+    const guest = makeClient();
+    r = await request(app, guest, '/api/guest/login', {
+      method: 'POST', body: { code: FAKE.guestCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.messageQuota, 100);
+    assert.equal(r.json.guest.messagesRemaining, 100);
+    r = await request(app, guest, '/api/guest/models');
+    assert.equal(r.status, 200, r.text);
+    assert.ok(r.json.accesses.standard.length >= 1);
+    assert.ok(r.json.accesses.pro.length >= 1);
+    assert.equal(r.json.accesses.max.length, 2);
+    assert.ok(r.json.accesses.standard.every((m) => m.id !== 'cartel/glm-5.3-flash'));
+    assert.ok(r.json.accesses.max.every((m) => m.id !== 'cartel/qwen4-35b-a3b-uncensored'));
+
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: { access: 'standard', model: 'cartel/glm-5.3-flash', stream: true,
+        messages: [{ role: 'user', content: 'salut' }] },
+    });
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.error.code, 'guest_model_forbidden');
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.messagesUsed, 0);
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
