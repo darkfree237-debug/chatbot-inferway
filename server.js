@@ -169,7 +169,7 @@ const STANDARD_BY_PUBLIC_ID = new Map(
   [...publicModelIds(STANDARD_CATALOG.map((m) => m.id)).entries()]
     .map(([upstreamId, publicId]) => [publicId, upstreamId]));
 /* Catalogue Cartel Max vérifié le 2026-12-26 sur la documentation publique
-   du service : 108 modèles texte gratuits pendant la période de lancement
+   du service : 105 modèles texte gratuits pendant la période de lancement
    (facturation à partir du 1er janvier 2027, limites gratuites numériques
    non publiées). Identifiants amont exacts et contextes, côté serveur
    uniquement ; repli si l'amont est indisponible après authentification.
@@ -180,7 +180,6 @@ const MAX_CATALOG_RAW = [
   ['deepseek-ai/DeepSeek-V4.1-Flash-1214', '256K'],
   ['MiniMaxAI/MiniMax-M3.1-Flash', '512K'],
   ['nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16', '1M'],
-  ['deepseek-ai/DeepSeek-V4-Flash-0731', '256K'],
   ['deepseek-ai/DeepSeek-V4-Flash', '256K'],
   ['XiaomiMiMo/MiMo-V2.6-Flash-RL', '512K'],
   ['nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16', '256K'],
@@ -194,12 +193,10 @@ const MAX_CATALOG_RAW = [
   ['RecursiveSI/flint', '128K'],
   ['nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-FP8', '256K'],
   ['CohereLabs/North-Mini-Code-1.0-fp8', '488K'],
-  ['Qwen/Qwen3.5-35B-A3B-FP8', '256K'],
   ['Qwen/Qwen3.5-9B', '256K'],
   ['mrfakename/GLM-5.3-Flash-abliterated', '256K'],
   ['mrfakename/DeepSeek-V4.1-Flash-1017-abliterated', '256K'],
   ['Qwen/Qwen3-30B-A3B-Instruct-2507-FP8', '256K'],
-  ['Qwen/Qwen3.5-27B-FP8', '256K'],
   ['Qwen/Qwen3.6-27B-FP8', '256K'],
   ['Qwen/Qwen3-32B-FP8', '40K'],
   ['Qwen/Qwen3-Coder-Next-FP8', '256K'],
@@ -295,6 +292,11 @@ const MAX_CATALOG = MAX_CATALOG_RAW.map(([id, ctx]) => ({
   free: true,
 }));
 const MAX_BY_UPSTREAM_ID = new Map(MAX_CATALOG.map((m) => [m.id, m]));
+const REMOVED_MAX_MODEL_IDS = new Set([
+  'deepseek-ai/DeepSeek-V4-Flash-0731',
+  'Qwen/Qwen3.5-35B-A3B-FP8',
+  'Qwen/Qwen3.5-27B-FP8',
+]);
 const MAX_BY_PUBLIC_ID = new Map(
   [...publicModelIds(MAX_CATALOG.map((m) => m.id)).entries()]
     .map(([upstreamId, publicId]) => [publicId, upstreamId]));
@@ -853,6 +855,8 @@ const DEFAULT_SETTINGS = {
   allowedModels: ['qwen/qwen4-35b-a3b-uncensored'],
   allowedModelsMax: [DEFAULT_MAX_MODEL],
 };
+const DEFAULT_MESSAGE_QUOTA = 100;
+const LEGACY_TOKENS_PER_MESSAGE = 1000;
 let activeGenerations = 0;
 const activeGuestGenerations = new Set(); // une génération à la fois par invité
 const adminEventClients = new Set();
@@ -930,16 +934,17 @@ function sanitizeSettings(input) {
   merged.allowedModels = models;
   // Modèles Cartel Max autorisés aux invités : le dashboard les affiche en
   // identifiants publics neutres, reconvertis ici côté serveur. La liste
-  // peut couvrir tout le catalogue Max (108 modèles).
+  // peut couvrir tout le catalogue Max (105 modèles).
   let modelsMax = merged.allowedModelsMax;
   if (typeof modelsMax === 'string') modelsMax = modelsMax.split(/\r?\n/);
   if (!Array.isArray(modelsMax)) {
     throw new Error('La liste des modèles Cartel Max autorisés est invalide.');
   }
   modelsMax = modelsMax.map((m) => String(m || '').trim()).filter(Boolean);
-  // « * » autorise tout le catalogue Max (108 modèles) sans saisie manuelle.
+  // « * » autorise tout le catalogue Max (105 modèles) sans saisie manuelle.
   if (modelsMax.includes('*')) modelsMax = MAX_CATALOG.map((m) => m.id);
-  modelsMax = [...new Set(modelsMax.map((m) => MAX_BY_PUBLIC_ID.get(m) || m))];
+  modelsMax = [...new Set(modelsMax.map((m) => MAX_BY_PUBLIC_ID.get(m) || m))]
+    .filter((m) => !REMOVED_MAX_MODEL_IDS.has(m));
   if (!modelsMax.length || modelsMax.length > 150) {
     throw new Error('Indique entre 1 et 150 modèles Cartel Max autorisés, un par ligne.');
   }
@@ -974,7 +979,7 @@ function timingSafeTextEqual(a, b) {
 }
 function loadState() {
   const fresh = () => ({
-    version: 4,
+    version: 5,
     settings: clone(DEFAULT_SETTINGS),
     guestCodeHash: null,
     guests: [],
@@ -996,24 +1001,48 @@ function loadState() {
           typeof g.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(g.id) &&
           Number.isFinite(g.createdAt)).map((g) => {
           const named = g.kind === 'named';
-          const quota = Number(g.tokenQuota);
+          const legacyTokenQuota = Number(g.tokenQuota);
+          const legacyTokensUsed = named
+            ? Math.max(0, Math.floor(Number(g.tokensUsed) || 0)) : 0;
+          const totalMessages = Math.max(0, Math.floor(Number(g.totalMessages) || 0));
+          // Migration v15 : le quota invité est en messages. Un ancien
+          // quota tokens est converti à 1 message pour 1 000 tokens,
+          // arrondi au supérieur (100 000 -> 100 messages). Sans ancien
+          // quota valide, chaque invité reçoit 100 messages : jamais de
+          // barre vide ni de quota à zéro. L'usage reprend le plus grand
+          // entre messages déjà envoyés et usage tokens converti.
+          const storedMessageQuota = Number(g.messageQuota);
+          const hasMessageQuota = Number.isInteger(storedMessageQuota) &&
+            storedMessageQuota > 0 && storedMessageQuota <= 1000000;
+          const messageQuota = hasMessageQuota ? storedMessageQuota
+            : (named && Number.isInteger(legacyTokenQuota) && legacyTokenQuota > 0
+              ? Math.min(1000000, Math.max(1,
+                  Math.ceil(legacyTokenQuota / LEGACY_TOKENS_PER_MESSAGE)))
+              : DEFAULT_MESSAGE_QUOTA);
+          const storedMessagesUsed = Number(g.messagesUsed);
+          const messagesUsed = Number.isInteger(storedMessagesUsed) &&
+              storedMessagesUsed >= 0
+            ? storedMessagesUsed
+            : Math.max(totalMessages,
+                named ? Math.ceil(legacyTokensUsed / LEGACY_TOKENS_PER_MESSAGE) : 0);
           const codeStatus = ['pending', 'used', 'revoked'].includes(g.codeStatus)
             ? g.codeStatus : (named ? 'revoked' : null);
-          // Réparation v12 : un invité nommé est toujours créé avec un
-          // quota positif. Un quota absent, nul ou invalide dans les
-          // données v11 est donc une corruption/migration incomplète,
-          // pas un choix de l'admin : on restaure le défaut dashboard
-          // (100 000) au lieu de laisser l'invité bloqué à 0. Un quota
-          // positif déjà attribué n'est jamais écrasé.
-          const repairedQuota = named && !(Number.isInteger(quota) && quota > 0);
           return {
             id: g.id,
             kind: named ? 'named' : 'shared',
             name: named ? String(g.name || 'Invité').slice(0, 60) : null,
-            tokenQuota: named ? (repairedQuota ? 100000 : quota) : null,
-            quotaRepairedAt: repairedQuota ? Date.now() : (Number.isFinite(g.quotaRepairedAt) ? g.quotaRepairedAt : null),
+            messageQuota,
+            messagesUsed,
+            quotaMigratedAt: hasMessageQuota
+              ? (Number.isFinite(g.quotaMigratedAt) ? g.quotaMigratedAt : null)
+              : Date.now(),
+            // Anciens champs conservés dans les données pour retour arrière,
+            // mais plus utilisés ni affichés.
+            tokenQuota: named && Number.isInteger(legacyTokenQuota) && legacyTokenQuota > 0
+              ? legacyTokenQuota : null,
+            quotaRepairedAt: Number.isFinite(g.quotaRepairedAt) ? g.quotaRepairedAt : null,
             estimatedTokensUsed: named ? Math.max(0, Math.floor(Number(g.estimatedTokensUsed) || 0)) : 0,
-            tokensUsed: named ? Math.max(0, Math.floor(Number(g.tokensUsed) || 0)) : 0,
+            tokensUsed: legacyTokensUsed,
             codeHash: named && g.codeHash && typeof g.codeHash === 'object'
               ? g.codeHash : null,
             codeStatus,
@@ -1033,7 +1062,7 @@ function loadState() {
                   count: Math.max(0, Number(g.usage.count) || 0),
                   tokens: Math.max(0, Number(g.usage.tokens) || 0) }
               : { date: todayKey(), count: 0, tokens: 0 },
-            totalMessages: Math.max(0, Number(g.totalMessages) || 0),
+            totalMessages,
           };
         });
       }
@@ -1058,7 +1087,7 @@ function saveState() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   const body = JSON.stringify({
-    version: 4,
+    version: 5,
     settings: state.settings,
     guestCodeHash: state.guestCodeHash,
     guests: state.guests,
@@ -1119,9 +1148,21 @@ function guestOccupiesPlace(guest) {
 function occupiedGuestCount() {
   return state.guests.filter(guestOccupiesPlace).length;
 }
-function guestTokenRemaining(guest) {
-  if (!guest || guest.kind !== 'named' || !Number.isInteger(guest.tokenQuota)) return null;
-  return Math.max(0, guest.tokenQuota - Math.max(0, guest.tokensUsed || 0));
+function guestMessageQuota(guest) {
+  const quota = Number(guest && guest.messageQuota);
+  return Number.isInteger(quota) && quota > 0 ? quota : DEFAULT_MESSAGE_QUOTA;
+}
+function guestMessagesUsed(guest) {
+  const used = Number(guest && guest.messagesUsed);
+  return Number.isInteger(used) && used >= 0 ? used : 0;
+}
+function guestMessagesRemaining(guest) {
+  if (!guest) return 0;
+  return Math.max(0, guestMessageQuota(guest) - guestMessagesUsed(guest));
+}
+function guestMessageQuotaRemainingPercent(guest) {
+  const quota = guestMessageQuota(guest);
+  return Math.min(100, Math.round((guestMessagesRemaining(guest) / quota) * 1000) / 10);
 }
 function validateGuestName(value) {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
@@ -1130,10 +1171,17 @@ function validateGuestName(value) {
   }
   return name;
 }
-function validateTokenQuota(value) {
+function validateMessageQuota(value, legacyTokenQuota) {
+  if (value == null && legacyTokenQuota != null) {
+    const legacy = Number(legacyTokenQuota);
+    if (Number.isInteger(legacy) && legacy > 0) {
+      return Math.min(1000000, Math.max(1,
+        Math.ceil(legacy / LEGACY_TOKENS_PER_MESSAGE)));
+    }
+  }
   const quota = Number(value);
-  if (!Number.isInteger(quota) || quota < 1 || quota > 100000000) {
-    throw new Error('Le quota doit être un entier entre 1 et 100 000 000 tokens.');
+  if (!Number.isInteger(quota) || quota < 1 || quota > 1000000) {
+    throw new Error('Le nombre de messages doit être un entier entre 1 et 1 000 000.');
   }
   return quota;
 }
@@ -1274,15 +1322,10 @@ function guestSelfSummary(guest) {
   return {
     kind: named ? 'named' : 'shared',
     name: named ? guest.name : null,
-    tokenQuota: named ? guest.tokenQuota : null,
-    tokensUsed: named ? guest.tokensUsed : null,
-    estimatedTokensUsed: named ? (guest.estimatedTokensUsed || 0) : null,
-    tokensRemaining: guestTokenRemaining(guest),
-    tokenQuotaPercent: named && guest.tokenQuota
-      ? Math.min(100, Math.round((guest.tokensUsed / guest.tokenQuota) * 1000) / 10)
-      : null,
-    tokensToday: named && guest.usage.date === todayKey()
-      ? Math.max(0, Number(guest.usage.tokens) || 0) : 0,
+    messageQuota: guestMessageQuota(guest),
+    messagesUsed: guestMessagesUsed(guest),
+    messagesRemaining: guestMessagesRemaining(guest),
+    messageQuotaRemainingPercent: guestMessageQuotaRemainingPercent(guest),
     messagesToday: guest.usage.date === todayKey() ? guest.usage.count : 0,
   };
 }
@@ -1319,7 +1362,7 @@ function guestSessionPayload(guest) {
 }
 function guestSummary(guest) {
   const now = Date.now();
-  const remaining = guestTokenRemaining(guest);
+  const remaining = guestMessagesRemaining(guest);
   return {
     id: guest.id,
     shortId: guest.id.slice(0, 8),
@@ -1331,16 +1374,10 @@ function guestSummary(guest) {
     revokedAt: guest.revokedAt || null,
     restoredAt: guest.restoredAt || null,
     activatedAt: guest.activatedAt || null,
-    tokenQuota: guest.kind === 'named' ? guest.tokenQuota : null,
-    quotaRepairedAt: guest.kind === 'named' ? (guest.quotaRepairedAt || null) : null,
-    tokensUsed: guest.kind === 'named' ? guest.tokensUsed : null,
-    estimatedTokensUsed: guest.kind === 'named' ? (guest.estimatedTokensUsed || 0) : null,
-    tokensToday: guest.kind === 'named' && guest.usage.date === todayKey()
-      ? Math.max(0, Number(guest.usage.tokens) || 0) : 0,
-    tokensRemaining: remaining,
-    tokenQuotaPercent: guest.kind === 'named' && guest.tokenQuota
-      ? Math.min(100, Math.round((guest.tokensUsed / guest.tokenQuota) * 1000) / 10)
-      : null,
+    messageQuota: guestMessageQuota(guest),
+    messagesUsed: guestMessagesUsed(guest),
+    messagesRemaining: remaining,
+    messageQuotaRemainingPercent: guestMessageQuotaRemainingPercent(guest),
     hasSession: Boolean(guest.sessionHash && guest.expiresAt && guest.expiresAt > now),
     createdAt: guest.createdAt,
     lastSeenAt: guest.lastSeenAt,
@@ -1367,14 +1404,12 @@ function statsPayload() {
     totalGuestRecords: guests.length,
     maxGuests: state.settings.maxGuests,
     messagesToday: state.usage.date === todayKey() ? state.usage.count : 0,
-    tokensToday: state.usage.date === todayKey()
-      ? Math.max(0, Number(state.usage.tokens) || 0) : 0,
     namedGuests: guests.filter((g) => g.kind === 'named').length,
     pendingGuests: guests.filter((g) => g.codeStatus === 'pending').length,
     revokedGuests: guests.filter((g) => g.codeStatus === 'revoked').length,
-    totalTokenQuota: guests.reduce((sum, g) => sum + (g.tokenQuota || 0), 0),
-    totalTokensUsed: guests.reduce((sum, g) => sum + (g.tokensUsed || 0), 0),
-    totalTokensRemaining: guests.reduce((sum, g) => sum + (g.tokensRemaining || 0), 0),
+    totalMessageQuota: guests.reduce((sum, g) => sum + (g.messageQuota || 0), 0),
+    totalMessagesUsed: guests.reduce((sum, g) => sum + (g.messagesUsed || 0), 0),
+    totalMessagesRemaining: guests.reduce((sum, g) => sum + (g.messagesRemaining || 0), 0),
     settings: Object.assign(clone(state.settings), {
       allowedModels: state.settings.allowedModels.map((id) =>
         STANDARD_BY_UPSTREAM_ID.has(id) ? publicModelId(id) : id),
@@ -1734,6 +1769,9 @@ async function handleGuest(req, res, pathname) {
         id: crypto.randomBytes(6).toString('hex'),
         kind: 'shared',
         name: null,
+        messageQuota: DEFAULT_MESSAGE_QUOTA,
+        messagesUsed: 0,
+        quotaMigratedAt: null,
         tokenQuota: null,
         quotaRepairedAt: null,
         tokensUsed: 0,
@@ -1942,11 +1980,10 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
     }
     refreshState();
-    const tokensRemaining = guestTokenRemaining(guest);
-    if (tokensRemaining !== null && tokensRemaining <= 0) {
+    if (guestMessagesRemaining(guest) <= 0) {
       return sendJsonError(res, 429,
-        'Ton quota de tokens est épuisé. Demande à l’administrateur de l’augmenter.',
-        'guest_token_quota_exhausted');
+        'Tu n’as plus de messages. Demande à l’administrateur de t’en ajouter.',
+        'guest_message_quota_exhausted');
     }
     if (guest.usage.count >= state.settings.dailyPerGuest) {
       return sendJsonError(res, 429,
@@ -1973,19 +2010,11 @@ async function handleGuest(req, res, pathname) {
       model: guestUpstreamModel,
       messages,
       stream: body.stream !== false,
-      // Le plafond de sortie est aussi borné par le restant du quota.
-      // Les tokens d'entrée peuvent encore faire dépasser le quota sur la
-      // génération en cours : elle se termine, puis la suivante est bloquée.
-      // Cause racine v11 : sans stream_options.include_usage, un amont
-      // OpenAI-compatible peut streamer la réponse sans aucun chunk
-      // usage. Le serveur ne décomptait alors rien et le quota utilisé
-      // restait bloqué à 0 malgré un quota correctement attribué.
       ...(body.stream !== false ? { stream_options: { include_usage: true } } : {}),
       max_tokens: Math.max(1, Math.min(
         Number.isInteger(requestedTokens) && requestedTokens > 0
           ? requestedTokens : state.settings.maxOutputTokens,
-        state.settings.maxOutputTokens,
-        tokensRemaining === null ? state.settings.maxOutputTokens : tokensRemaining)),
+        state.settings.maxOutputTokens)),
     };
     if (typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
       payload.temperature = Math.min(2, Math.max(0, body.temperature));
@@ -1997,6 +2026,7 @@ async function handleGuest(req, res, pathname) {
     // Réservation atomique (processus unique) : les limites restent strictes
     // même avec des générations simultanées. Remboursée si l'amont refuse.
     guest.usage.count += 1;
+    guest.messagesUsed = guestMessagesUsed(guest) + 1;
     guest.totalMessages += 1;
     state.usage.count += 1;
     guest.lastSeenAt = Date.now();
@@ -2004,6 +2034,7 @@ async function handleGuest(req, res, pathname) {
     activeGuestGenerations.add(guest.id);
     try { saveState(); } catch { /* compteurs conservés en mémoire */ }
     notifyAdmin();
+    notifyGuest(guest, 'guest');
 
     let finished = false;
     let upstreamAccepted = false;
@@ -2064,6 +2095,7 @@ async function handleGuest(req, res, pathname) {
       let changed = false;
       if (refund && !upstreamAccepted) {
         guest.usage.count = Math.max(0, guest.usage.count - 1);
+        guest.messagesUsed = Math.max(0, guestMessagesUsed(guest) - 1);
         guest.totalMessages = Math.max(0, guest.totalMessages - 1);
         state.usage.count = Math.max(0, state.usage.count - 1);
         changed = true;
@@ -2258,7 +2290,7 @@ async function handleAdmin(req, res, pathname) {
     '/api/admin/usage/reset',
   ];
   const guestActionMatch =
-    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|regenerate-code|quota|reset-tokens|disconnect)$/.exec(pathname);
+    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|regenerate-code|quota|reset-messages|reset-tokens|disconnect)$/.exec(pathname);
   if (!mutationPaths.includes(pathname) && !guestActionMatch) {
     req.resume();
     return sendJsonError(res, 404, 'Introuvable.', 'not_found');
@@ -2316,10 +2348,10 @@ async function handleAdmin(req, res, pathname) {
     const body = await readJson(req, res, 16 * 1024);
     if (!body) return;
     let name;
-    let tokenQuota;
+    let messageQuota;
     try {
       name = validateGuestName(body.name);
-      tokenQuota = validateTokenQuota(body.tokenQuota);
+      messageQuota = validateMessageQuota(body.messageQuota, body.tokenQuota);
     } catch (err) {
       return sendJsonError(res, 400, err.message || 'Invitation invalide.', 'invalid_guest_invitation');
     }
@@ -2338,7 +2370,10 @@ async function handleAdmin(req, res, pathname) {
       id: guestId,
       kind: 'named',
       name,
-      tokenQuota,
+      messageQuota,
+      messagesUsed: 0,
+      quotaMigratedAt: null,
+      tokenQuota: null,
       quotaRepairedAt: null,
       tokensUsed: 0,
       estimatedTokensUsed: 0,
@@ -2386,25 +2421,22 @@ async function handleAdmin(req, res, pathname) {
     if (action === 'quota') {
       const body = await readJson(req, res, 16 * 1024);
       if (!body) return;
-      if (guest.kind !== 'named') {
-        return sendJsonError(res, 400,
-          'Le quota en tokens concerne uniquement les invités nommés.', 'guest_quota_not_applicable');
+      let messageQuota;
+      try {
+        messageQuota = validateMessageQuota(body.messageQuota, body.tokenQuota);
+      } catch (err) {
+        return sendJsonError(res, 400, err.message, 'invalid_message_quota');
       }
-      let tokenQuota;
-      try { tokenQuota = validateTokenQuota(body.tokenQuota); } catch (err) {
-        return sendJsonError(res, 400, err.message, 'invalid_token_quota');
-      }
-      const previous = guest.tokenQuota;
-      guest.tokenQuota = tokenQuota;
+      const previous = guest.messageQuota;
+      guest.messageQuota = messageQuota;
       try { saveState(); } catch {
-        guest.tokenQuota = previous;
-        return sendJsonError(res, 500, 'Impossible d’enregistrer le quota.', 'server_error');
+        guest.messageQuota = previous;
+        return sendJsonError(res, 500, 'Impossible d’enregistrer les messages.', 'server_error');
       }
       notifyAdmin();
       notifyGuest(guest, 'guest');
       return sendJson(res, 200, statsPayload());
     }
-
     if (action === 'rename') {
       const body = await readJson(req, res, 16 * 1024);
       if (!body) return;
@@ -2438,23 +2470,12 @@ async function handleAdmin(req, res, pathname) {
       notifyAdmin();
       return sendJson(res, 200, statsPayload());
     }
-    if (action === 'reset-tokens') {
-      if (guest.kind !== 'named') {
-        return sendJsonError(res, 400, 'Seul un invité nommé possède un quota en tokens.', 'guest_quota_not_applicable');
-      }
-      const previous = {
-        tokensUsed: guest.tokensUsed,
-        estimatedTokensUsed: guest.estimatedTokensUsed,
-        usageTokens: guest.usage.tokens,
-      };
-      guest.tokensUsed = 0;
-      guest.estimatedTokensUsed = 0;
-      guest.usage.tokens = 0;
+    if (action === 'reset-messages' || action === 'reset-tokens') {
+      const previous = guest.messagesUsed;
+      guest.messagesUsed = 0;
       try { saveState(); } catch {
-        guest.tokensUsed = previous.tokensUsed;
-        guest.estimatedTokensUsed = previous.estimatedTokensUsed;
-        guest.usage.tokens = previous.usageTokens;
-        return sendJsonError(res, 500, 'Impossible de réinitialiser le quota.', 'server_error');
+        guest.messagesUsed = previous;
+        return sendJsonError(res, 500, 'Impossible de réinitialiser les messages.', 'server_error');
       }
       notifyAdmin();
       notifyGuest(guest, 'guest');
@@ -2659,7 +2680,7 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '1.9.0',
+        version: '2.0.0',
       }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
     }
 
