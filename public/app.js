@@ -6,7 +6,7 @@
    identifiants de modèles affichés sont les identifiants publics neutres
    servis par le serveur. */
 const GUEST_MODE = window.location.pathname === '/invite' || window.location.pathname === '/invite/';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 /* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, toutes les
    requêtes en no-store. Si un onglet restauré (bfcache) ou revenu au premier
    plan exécute une ancienne version, il se recharge une fois vers la version
@@ -1267,9 +1267,15 @@ function buildPayload(conv) {
     }
   }
   const payload = { model: conv.model, messages, stream: true };
-  if (typeof conv.temperature === 'number') payload.temperature = conv.temperature;
+  // Cartel Pro : aucun temperature ni reasoning_effort envoyés, aucun
+  // réglage d'effort n'est documenté et certains modèles les refusent.
+  if (providerOf(conv) !== 'pro' && typeof conv.temperature === 'number') {
+    payload.temperature = conv.temperature;
+  }
   if (conv.maxTokens) payload.max_tokens = Number(conv.maxTokens);
-  if (conv.reasoningEffort) payload.reasoning_effort = conv.reasoningEffort;
+  if (providerOf(conv) !== 'pro' && conv.reasoningEffort) {
+    payload.reasoning_effort = conv.reasoningEffort;
+  }
   return payload;
 }
 
@@ -1551,8 +1557,12 @@ async function generateSide() {
   paint();
   let payload = { model: side.model, stream: true,
     messages: sideContextMessages({ ...conv, side: { ...side, messages: side.messages.slice(0, -1) } }) };
-  if (typeof conv.temperature === 'number') payload.temperature = conv.temperature;
-  payload.reasoning_effort = side.effort === 'ultra' ? 'high' : (side.effort || 'high');
+  if (prov !== 'pro' && typeof conv.temperature === 'number') {
+    payload.temperature = conv.temperature;
+  }
+  if (prov !== 'pro') {
+    payload.reasoning_effort = side.effort === 'ultra' ? 'high' : (side.effort || 'high');
+  }
   let attempt = 0;
   try {
     for (;;) {

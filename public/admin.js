@@ -4,7 +4,7 @@
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.
    Aucun secret n'est reçu ni affiché. */
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 const $ = (selector) => document.querySelector(selector);
 /* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, requêtes
    no-store, rechargement unique si un onglet restauré exécute une ancienne
