@@ -20,7 +20,7 @@ la même app et le même slot Altare :
 
 Aucun nom de fournisseur n’apparaît nulle part dans ce qui est servi au
 navigateur : ni dans l’interface, ni dans le code public, ni dans les
-réponses du serveur. Le navigateur ne parle qu’à cette origine (v15).
+réponses du serveur. Le navigateur ne parle qu’à cette origine (v16).
 
 ## Variables d’environnement Altare à saisir
 
@@ -33,7 +33,7 @@ dans le code ou dans un chat.
 | `CARTEL_SESSION_SECRET` | Oui | Secret de signature des cookies admin et invité. Au moins 32 caractères aléatoires ; plus long est préférable. |
 | `CARTEL_GUEST_CODE` | Oui | Code invité initial, utilisé seulement à la première initialisation. Choisis un code long, par exemple 12 caractères ou plus. |
 | `CARTEL_STANDARD_API_KEY` | Oui | Clé Cartel Standard utilisée côté serveur pour les invités. |
-| `CARTEL_PRO_API_KEY` | Non | Clé Cartel Pro côté serveur, seulement si tu autorises aussi l’accès Pro aux invités. |
+| `CARTEL_PRO_API_KEY` | Non | Clé Cartel Pro côté serveur, requise pour Pro invité. À saisir toi-même dans Altare, jamais en chat. |
 | `CARTEL_MAX_API_KEY` | Non | Clé Cartel Max côté serveur, seulement si tu autorises aussi l’accès Max aux invités. À saisir toi-même dans Altare, jamais en chat. |
 | `CARTEL_DATA_DIR` | Non | Dossier des données admin. Par défaut `./data`. À pointer vers un disque persistant si Altare en fournit un. |
 
@@ -74,7 +74,19 @@ seule fois. Seul son hash est conservé.
   supprimer chaque invité.
 - Les modèles invités sont séparés en **Cartel Standard**, **Cartel Pro** et
   **Cartel Max**, comme dans l’interface principale. Un accès sans modèle
-  autorisé n’est pas affiché.
+  autorisé, non autorisé ou sans clé serveur n’est pas affiché. Correction
+  v15.2 : Standard et Max autorisés, avec clé serveur et modèles
+  autorisés, restent toujours affichés avec leurs modèles, même si la
+  liste en direct échoue. **Pro v16 est différent : accès par personne.**
+  Coche « Autoriser Cartel Pro » à la création ou dans l’édition d’un
+  invité nommé ; seules ces personnes voient l’onglet Pro et peuvent
+  envoyer un message Pro, le serveur l’impose. Le code commun n’a jamais
+  Pro. Tous les modèles Pro activés pour la clé serveur sont lus en
+  direct côté serveur, sans liste manuelle ni catalogue codé en dur ;
+  si la liste échoue, aucun modèle inventé n’est affiché et le dashboard
+  signale le code d’erreur. La bascule d’autorisation est reflétée dans
+  la session invité sans reconnexion, retrait compris. Migration :
+  tous les invités existants démarrent sans Pro.
 - Migration v15 : un ancien quota en tokens est converti à raison de
   1 message pour 1 000 tokens, arrondi au supérieur. Exemple :
   100 000 tokens deviennent 100 messages. L’usage reprend le plus grand
@@ -131,20 +143,25 @@ plus. L’heure de dernière mise à jour est affichée.
 - générations invitées en cours ;
 - places utilisées / maximum, révoqués conservés dans l'historique ;
 - messages du jour et messages restants au total ;
-- recherche et filtres : tous, actifs, en attente, en ligne, révoqués ;
+- recherche et filtres : tous, actifs, en attente, en ligne, révoqués, Pro ;
 - cartes invités animées : nom, état du code (en attente, utilisé, révoqué),
   messages utilisés/restants avec jauge animée, messages du jour et au total, première et dernière activité,
   état en ligne et génération en cours ;
-- gestion complète par invité : modifier nom et messages, ajouts rapides,
+- gestion complète par invité : modifier nom, messages et autorisation Pro, ajouts rapides,
   réinitialiser les messages utilisés, régénérer le code, déconnecter, révoquer,
   rétablir, supprimer définitivement avec confirmation.
 
 Tu peux y modifier immédiatement : activation/coupure de l’accès invité,
 activation du code commun, nombre maximum de personnes/appareils, limites quotidiennes par invité et
 globale, longueur des réponses, réponses en même temps, durée de session, accès
-Standard/Pro/Max autorisés et modèles autorisés (un par ligne, liste
-séparée pour Cartel Max en identifiants publics `cartel/…`, ou `*` pour
-les 105 modèles). Tu peux aussi changer le code
+Standard/Pro/Max autorisés et modèles Standard/Max autorisés (un par
+ligne, identifiants publics `cartel/…`, ou `*` pour les 105 modèles Max).
+Pro n’a pas de liste manuelle : tous les modèles activés pour la clé
+serveur sont chargés automatiquement pour les personnes autorisées.
+La section Clés et accès indique simplement, pour chaque accès, s’il est
+visible chez les invités ou pourquoi il est masqué, et le bouton
+« Tester la connexion Pro » vérifie la clé serveur et compte les modèles
+activés, sans jamais afficher la clé. Tu peux aussi changer le code
 invité, révoquer tous les invités et réinitialiser l’usage du jour.
 
 L’état de configuration n’affiche que des booléens : clés Standard, Pro et
@@ -185,8 +202,16 @@ navigateur.
   stockage ni journalisation.
 - Le navigateur ne peut appeler que cette origine (CSP `connect-src 'self'`).
   Seuls quatre fichiers publics sont servis (`index.html`, `app.js`,
-  `admin.html`, `admin.js`), en `no-store` ; aucun autre fichier, aucun
-  listing.
+  `admin.html`, `admin.js`) ; aucun autre fichier, aucun listing.
+- Anti-cache v15.1 : HTML, JS, santé, réponses invité/admin et flux SSE sont
+  servis en `Cache-Control: no-store, no-cache, must-revalidate, max-age=0,
+  proxy-revalidate`, avec `Pragma: no-cache`, `Expires: 0` et en-têtes CDN
+  `no-store`. Le HTML envoie `Clear-Site-Data: "cache"` (cache HTTP seulement,
+  conversations, clés et sessions conservées). Aucun service worker ; le
+  client désinscrit tout ancien service worker, vide Cache Storage, appelle
+  l’API en `cache: 'no-store'` et recharge une fois un onglet restauré dont
+  la version diffère de celle servie, sauf brouillon ou génération en cours.
+  Assets versionnés `?v=18`, meta `v16-pro`, version 2.1.0.
 - Les réponses invité sont minimisées : un invité ne voit que son nom, son
   quota, son usage et ses modèles autorisés en libellés neutres.
   `GET /api/health` ne renvoie que `ok`, `app` et `version`.
@@ -241,8 +266,9 @@ existe sans l’avoir confirmé dans ton compte.
   (`cartel/…`) ; la correspondance avec les identifiants réels reste côté
   serveur. Les conversations existantes sont migrées automatiquement dans
   le navigateur, clés et historique conservés.
-- Recherche, filtres par famille, gratuit, vision et raisonnement quand les
-  données les contiennent.
+- Propriétaire : recherche, filtres par famille, gratuit, vision et
+  raisonnement. Invité : recherche, gratuit, vision et raisonnement, sans
+  nom ni filtre de famille ; le serveur ne renvoie pas la famille aux invités.
 
 En mode invité, les modèles viennent du serveur et sont séparés en
 Standard, Pro et Max selon les accès autorisés dans le dashboard. Les
@@ -304,7 +330,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 2.0.0
+package.json              npm start / npm test, version 2.1.0
 data/                     Données admin locales, ignorées par Git
 ```
 

@@ -27,6 +27,15 @@ const { URL } = require('url');
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 3000);
+const APP_VERSION = '2.1.0';
+const NO_CACHE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate',
+  Pragma: 'no-cache',
+  Expires: '0',
+  'CDN-Cache-Control': 'no-store',
+  'Cloudflare-CDN-Cache-Control': 'no-store',
+  'Surrogate-Control': 'no-store',
+};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -59,7 +68,7 @@ const CSP = [
 ].join('; ');
 
 function securityHeaders() {
-  return {
+  return Object.assign({}, NO_CACHE_HEADERS, {
     'Content-Security-Policy': CSP,
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
@@ -67,7 +76,7 @@ function securityHeaders() {
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Resource-Policy': 'same-origin',
-  };
+  });
 }
 
 function send(res, code, body, type, extra) {
@@ -82,7 +91,7 @@ function send(res, code, body, type, extra) {
 function sendJsonError(res, code, message, errCode, extra) {
   send(res, code, JSON.stringify({ error: { message, code: errCode } }),
     'application/json; charset=utf-8',
-    Object.assign({ 'Cache-Control': 'no-store' }, extra || {}));
+    extra || {});
 }
 
 /* ---------------- Catalogue neutre et mapping serveur ----------------
@@ -380,6 +389,13 @@ function publicModelSummary(raw, access, publicId) {
       (priceIn === 0 && priceOut === 0),
   };
 }
+function guestModelSummary(raw, access, publicId) {
+  const summary = publicModelSummary(raw, access, publicId);
+  delete summary.family;
+  delete summary.priceIn;
+  delete summary.priceOut;
+  return summary;
+}
 function keyFingerprint(key) {
   return crypto.createHash('sha256').update(String(key || '')).digest('hex').slice(0, 16);
 }
@@ -429,6 +445,7 @@ function neutralUpstreamError(status, access) {
     ? 'Limite gratuite ou surcharge temporaire atteinte sur Cartel Max. Attends un peu puis réessaie, ou change de modèle.'
     : 'Limite atteinte pour le moment. Attends un peu puis réessaie, ou change de modèle.', 'upstream_rate_limited'];
   if (status === 503) return [503, 'Service temporairement indisponible. Réessaie dans un moment ou change de modèle.', 'upstream_unavailable'];
+  if (status === 502) return [502, 'Service temporairement indisponible. Réessaie dans un moment ou change de modèle.', 'upstream_unavailable'];
   if (status === 504) return [504, 'Délai dépassé côté service. Réessaie, ou choisis un modèle plus rapide.', 'upstream_timeout'];
   return [502, 'Service indisponible pour le moment. Réessaie dans un moment ou change de modèle.', 'upstream_error'];
 }
@@ -479,7 +496,6 @@ function relayUpstreamResponse(req, res, upstreamRes, options) {
   if (upType.includes('text/event-stream')) {
     res.writeHead(200, Object.assign({}, securityHeaders(), {
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no',
     }));
     let pending = '';
@@ -538,8 +554,7 @@ function relayUpstreamResponse(req, res, upstreamRes, options) {
     if (opts.onEnd) opts.onEnd();
     send(res, 200, text,
       upType.includes('application/json')
-        ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
-      { 'Cache-Control': 'no-store' });
+        ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8');
   });
   upstreamRes.on('error', () => {
     if (opts.onError) opts.onError();
@@ -748,7 +763,7 @@ async function handleProxy(req, res, kind) {
         return sendJson(res, 200, {
           data: fallbackCatalog.map((m) => publicModelSummary(m, access, ids.get(m.id))),
           source: 'fallback',
-        }, { 'Cache-Control': 'no-store' });
+        });
       }
       return sendNeutralUpstreamError(res, status, err && err.retryAfter, access);
     }
@@ -763,8 +778,7 @@ async function handleProxy(req, res, kind) {
       seen.add(raw.id);
       data.push(publicModelSummary(raw, access, ids.get(raw.id)));
     }
-    return sendJson(res, 200, { data, source: 'live' },
-      { 'Cache-Control': 'no-store' });
+    return sendJson(res, 200, { data, source: 'live' });
   }
 
   // Chat : identifiant public résolu côté serveur, jamais relayé tel quel.
@@ -852,13 +866,39 @@ const DEFAULT_SETTINGS = {
   maxConcurrent: 3,
   sessionDays: 30,
   allowedAccess: { standard: true, pro: false, max: false },
+  // Listes séparées par accès (v15.2). allowedModels est l'ancien champ
+  // commun Standard/Pro, conservé en miroir de la liste Standard pour la
+  // compatibilité des données et des anciens clients.
   allowedModels: ['qwen/qwen4-35b-a3b-uncensored'],
+  allowedModelsStandard: ['qwen/qwen4-35b-a3b-uncensored'],
+  allowedModelsPro: [],
   allowedModelsMax: [DEFAULT_MAX_MODEL],
 };
 const DEFAULT_MESSAGE_QUOTA = 100;
 const LEGACY_TOKENS_PER_MESSAGE = 1000;
 let activeGenerations = 0;
 const activeGuestGenerations = new Set(); // une génération à la fois par invité
+// Limite documentée Pro : 120 requêtes/min pour la clé, partagée entre
+// tous les invités. Plafonds prudents côté serveur : 20/min par personne,
+// 100/min pour l'ensemble des invités Pro.
+const proGuestRate = new Map(); // guestId -> timestamps
+let proGlobalRate = [];
+function proRateRetryAfter(guestId) {
+  const now = Date.now();
+  const windowStart = now - 60 * 1000;
+  proGlobalRate = proGlobalRate.filter((t) => t > windowStart);
+  const mine = (proGuestRate.get(guestId) || []).filter((t) => t > windowStart);
+  proGuestRate.set(guestId, mine);
+  if (mine.length >= 20) {
+    return Math.max(1, Math.ceil((mine[0] + 60000 - now) / 1000));
+  }
+  if (proGlobalRate.length >= 100) {
+    return Math.max(1, Math.ceil((proGlobalRate[0] + 60000 - now) / 1000));
+  }
+  mine.push(now);
+  proGlobalRate.push(now);
+  return 0;
+}
 const adminEventClients = new Set();
 const guestEventClients = new Map(); // guestId -> Set<res>
 let lastAdminStatsSignature = '';
@@ -915,23 +955,52 @@ function sanitizeSettings(input) {
       !merged.allowedAccess.max) {
     throw new Error('Autorise au moins un accès pour les invités.');
   }
-  let models = merged.allowedModels;
-  if (typeof models === 'string') models = models.split(/\r?\n/);
-  if (!Array.isArray(models)) throw new Error('La liste des modèles autorisés est invalide.');
-  models = [...new Set(models.map((m) => String(m || '').trim()).filter(Boolean)
+  // Listes séparées Standard / Pro (v15.2). Migration : l'ancien champ
+  // commun allowedModels alimente les deux listes quand les nouveaux
+  // champs sont absents, sans perdre les valeurs déjà enregistrées.
+  const cleanModelList = (value, label) => {
+    let list = value;
+    if (typeof list === 'string') list = list.split(/\r?\n/);
+    if (!Array.isArray(list)) {
+      throw new Error('La liste des modèles ' + label + ' autorisés est invalide.');
+    }
+    return [...new Set(list.map((m) => String(m || '').trim()).filter(Boolean))];
+  };
+  const legacyModels = merged.allowedModels;
+  let modelsStandard = cleanModelList(
+    merged.allowedModelsStandard !== undefined
+      ? merged.allowedModelsStandard : legacyModels, 'Standard')
     // Le dashboard affiche les identifiants publics neutres des modèles
     // Standard connus : ils sont reconvertis ici, côté serveur.
-    .map((m) => STANDARD_BY_PUBLIC_ID.get(m) || m))];
-  if (!models.length || models.length > 100) {
-    throw new Error('Indique entre 1 et 100 modèles autorisés, un par ligne.');
+    .map((m) => STANDARD_BY_PUBLIC_ID.get(m) || m);
+  modelsStandard = [...new Set(modelsStandard)];
+  if (!modelsStandard.length || modelsStandard.length > 100) {
+    throw new Error('Indique entre 1 et 100 modèles Standard autorisés, un par ligne.');
   }
-  for (const model of models) {
+  for (const model of modelsStandard) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model) ||
         (containsBrand(model) && !STANDARD_BY_UPSTREAM_ID.has(model))) {
-      throw new Error('Modèle autorisé invalide : ' + model + '.');
+      throw new Error('Modèle Standard autorisé invalide : ' + model + '.');
     }
   }
-  merged.allowedModels = models;
+  // La liste Pro peut rester vide tant que l'accès n'est pas configuré :
+  // l'onglet est alors masqué proprement, sans bloquer Standard ni Max.
+  let modelsPro = cleanModelList(
+    merged.allowedModelsPro !== undefined
+      ? merged.allowedModelsPro : legacyModels, 'Pro');
+  if (modelsPro.length > 100) {
+    throw new Error('Indique au plus 100 modèles Pro autorisés, un par ligne.');
+  }
+  for (const model of modelsPro) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(model) ||
+        containsBrand(model)) {
+      throw new Error('Modèle Pro autorisé invalide : ' + model + '.');
+    }
+  }
+  merged.allowedModelsStandard = modelsStandard;
+  merged.allowedModelsPro = modelsPro;
+  // Miroir de compatibilité : l'ancien champ suit la liste Standard.
+  merged.allowedModels = modelsStandard.slice();
   // Modèles Cartel Max autorisés aux invités : le dashboard les affiche en
   // identifiants publics neutres, reconvertis ici côté serveur. La liste
   // peut couvrir tout le catalogue Max (105 modèles).
@@ -979,7 +1048,7 @@ function timingSafeTextEqual(a, b) {
 }
 function loadState() {
   const fresh = () => ({
-    version: 5,
+    version: 6,
     settings: clone(DEFAULT_SETTINGS),
     guestCodeHash: null,
     guests: [],
@@ -991,8 +1060,22 @@ function loadState() {
       const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad-state');
       state = fresh();
-      state.settings = sanitizeSettings(Object.assign(clone(DEFAULT_SETTINGS),
-        parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}));
+      const parsedSettings = parsed.settings &&
+        typeof parsed.settings === 'object' ? parsed.settings : {};
+      const settingsBase = clone(DEFAULT_SETTINGS);
+      // Migration v15.2 : anciennes données avec la seule liste commune.
+      // Elle alimente Standard et Pro avant l'application des défauts,
+      // pour ne pas écraser les modèles déjà autorisés par l'admin.
+      if (parsedSettings.allowedModels !== undefined) {
+        if (parsedSettings.allowedModelsStandard === undefined) {
+          settingsBase.allowedModelsStandard = clone(parsedSettings.allowedModels);
+        }
+        if (parsedSettings.allowedModelsPro === undefined) {
+          settingsBase.allowedModelsPro = clone(parsedSettings.allowedModels);
+        }
+      }
+      state.settings = sanitizeSettings(
+        Object.assign(settingsBase, parsedSettings));
       if (parsed.guestCodeHash && typeof parsed.guestCodeHash === 'object') {
         state.guestCodeHash = parsed.guestCodeHash;
       }
@@ -1031,6 +1114,9 @@ function loadState() {
             id: g.id,
             kind: named ? 'named' : 'shared',
             name: named ? String(g.name || 'Invité').slice(0, 60) : null,
+            // v16 : Pro par personne, défaut non autorisé. Le code commun
+            // n'a jamais Pro, même si d'anciennes données disent le contraire.
+            proAllowed: named && g.proAllowed === true,
             messageQuota,
             messagesUsed,
             quotaMigratedAt: hasMessageQuota
@@ -1087,7 +1173,7 @@ function saveState() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   const body = JSON.stringify({
-    version: 5,
+    version: 6,
     settings: state.settings,
     guestCodeHash: state.guestCodeHash,
     guests: state.guests,
@@ -1207,7 +1293,7 @@ function refreshState() {
 }
 function sendJson(res, code, value, extra) {
   send(res, code, JSON.stringify(value), 'application/json; charset=utf-8',
-    Object.assign({ 'Cache-Control': 'no-store' }, extra || {}));
+    extra || {});
 }
 async function readJson(req, res, limit) {
   let body;
@@ -1310,6 +1396,8 @@ function configBooleans() {
     adminConfigured: ADMIN_CONFIGURED && !state.dataError,
     standardKeyPresent: Boolean(ENV.standardKey),
     proKeyPresent: Boolean(ENV.proKey),
+    proKeyFormat: !ENV.proKey ? 'absent'
+      : (/^mgw_[A-Za-z0-9_-]{8,}$/.test(ENV.proKey) ? 'expected' : 'unexpected'),
     maxKeyPresent: Boolean(ENV.maxKey),
     dataReady: !state.dataError,
   };
@@ -1322,6 +1410,7 @@ function guestSelfSummary(guest) {
   return {
     kind: named ? 'named' : 'shared',
     name: named ? guest.name : null,
+    proAllowed: named && guest.proAllowed === true,
     messageQuota: guestMessageQuota(guest),
     messagesUsed: guestMessagesUsed(guest),
     messagesRemaining: guestMessagesRemaining(guest),
@@ -1330,19 +1419,147 @@ function guestSelfSummary(guest) {
   };
 }
 function allowedModelsForAccess(access) {
-  return access === 'max'
-    ? state.settings.allowedModelsMax : state.settings.allowedModels;
+  if (access === 'max') return state.settings.allowedModelsMax;
+  if (access === 'pro') return state.settings.allowedModelsPro;
+  return state.settings.allowedModelsStandard;
 }
-function authorizedGuestModels() {
+// Dernier contrôle de la liste amont par accès, pour le diagnostic admin
+// uniquement. Jamais renvoyé aux invités, aucun nom de fournisseur.
+const lastAccessChecks = {};
+/* Catalogue Pro v16 : aucun catalogue inventé ni liste manuelle. Tous les
+   modèles activés pour la clé serveur sont lus en direct côté serveur,
+   mis en cache brièvement pour les payloads de session, et ne sont servis
+   qu'aux invités nommés autorisés individuellement. */
+const PRO_CATALOG_TTL_MS = 5 * 60 * 1000;
+let proCatalogCache = {
+  models: [], checkedAt: 0, upstreamStatus: null, state: 'unchecked',
+};
+let proCatalogRefreshPromise = null;
+function guestProAllowed(guest) {
+  return Boolean(guest && guest.kind === 'named' &&
+    guest.proAllowed === true && state.settings.allowedAccess.pro && ENV.proKey);
+}
+async function refreshProCatalog(force) {
+  if (!ENV.proKey) {
+    proCatalogCache = { models: [], checkedAt: Date.now(),
+      upstreamStatus: null, state: 'absent' };
+    return proCatalogCache;
+  }
+  if (!force && proCatalogCache.state === 'ok' &&
+      Date.now() - proCatalogCache.checkedAt < PRO_CATALOG_TTL_MS) {
+    return proCatalogCache;
+  }
+  if (proCatalogRefreshPromise) return proCatalogRefreshPromise;
+  proCatalogRefreshPromise = (async () => {
+    try {
+      const rawModels = await fetchUpstreamModelsRaw('pro', ENV.proKey);
+      const seen = new Set();
+      const unique = [];
+      for (const raw of rawModels) {
+        if (!raw || typeof raw.id !== 'string' || !raw.id || seen.has(raw.id)) continue;
+        seen.add(raw.id);
+        unique.push(raw);
+      }
+      const ids = rememberModelMappings('pro', ENV.proKey,
+        unique.map((m) => m.id));
+      const models = unique.map((raw) => Object.assign(
+        guestModelSummary(raw, 'pro', ids.get(raw.id)), { access: 'pro' }));
+      proCatalogCache = { models, checkedAt: Date.now(),
+        upstreamStatus: 200, state: 'ok' };
+      lastAccessChecks.pro = { state: 'ok', upstreamStatus: 200,
+        authorizedCount: models.length, matchedCount: models.length,
+        checkedAt: proCatalogCache.checkedAt };
+    } catch (err) {
+      const status = err && err.status ? err.status : 502;
+      // Aucun modèle inventé : on garde seulement le dernier catalogue
+      // réellement lu, s'il existe, et l'échec reste visible côté admin.
+      proCatalogCache = { models: proCatalogCache.models,
+        checkedAt: Date.now(), upstreamStatus: status, state: 'fallback' };
+      lastAccessChecks.pro = { state: 'fallback', upstreamStatus: status,
+        authorizedCount: proCatalogCache.models.length,
+        matchedCount: 0, checkedAt: proCatalogCache.checkedAt };
+    }
+    return proCatalogCache;
+  })();
+  try { return await proCatalogRefreshPromise; }
+  finally { proCatalogRefreshPromise = null; }
+}
+function accessDiagnostics() {
+  return ['standard', 'pro', 'max'].map((access) => {
+    const label = accessLabel(access);
+    const authorized = Boolean(state.settings.allowedAccess[access]);
+    const keyPresent = Boolean(upstreamKey(access));
+    const models = access === 'pro'
+      ? proCatalogCache.models : (allowedModelsForAccess(access) || []);
+    const check = lastAccessChecks[access] || null;
+    const proAuthorizedGuests = access === 'pro'
+      ? state.guests.filter((g) => g.kind === 'named' &&
+          g.proAllowed === true && g.codeStatus !== 'revoked').length
+      : null;
+    let visible = false;
+    let message;
+    if (access === 'pro' && authorized && keyPresent) {
+      if (proCatalogCache.state === 'ok' && models.length) {
+        visible = true;
+        message = label + ' : ' + models.length +
+          ' modèles lus en direct, visibles seulement par les personnes ' +
+          'autorisées (' + proAuthorizedGuests + ').';
+      } else if (proCatalogCache.state === 'fallback') {
+        visible = models.length > 0;
+        message = label + ' : liste en direct en échec (code ' +
+          proCatalogCache.upstreamStatus + ')' +
+          (models.length
+            ? ', dernier catalogue lu conservé pour les personnes autorisées.'
+            : ', aucun modèle Pro affiché tant que la liste ne répond pas.');
+      } else {
+        message = label + ' : clé présente, liste pas encore vérifiée. ' +
+          'Utilise « Tester la connexion Pro » ; seuls les invités ' +
+          'autorisés individuellement verront Pro.';
+      }
+      if (ENV.proKey && !/^mgw_[A-Za-z0-9_-]{8,}$/.test(ENV.proKey)) {
+        message += ' Format de clé inattendu, vérifie la variable serveur.';
+      }
+    } else if (!authorized) {
+      message = label + ' : non autorisé pour les invités, onglet masqué.';
+    } else if (!keyPresent) {
+      message = label + ' : autorisé mais clé serveur absente, onglet masqué chez les invités.';
+    } else if (!models.length) {
+      message = label + ' : autorisé mais aucun modèle dans la liste, onglet masqué chez les invités.';
+    } else {
+      visible = true;
+      message = label + ' : visible chez les invités, ' + models.length +
+        (models.length > 1 ? ' modèles autorisés.' : ' modèle autorisé.');
+      if (check && check.state === 'fallback') {
+        message += ' La liste en direct a échoué (code ' + check.upstreamStatus +
+          '), les modèles autorisés restent affichés ; un message peut échouer tant que la clé ou le modèle n’est pas accepté.';
+      } else if (check && check.state === 'different') {
+        message += ' La liste en direct ne contient pas les modèles autorisés, ils restent affichés ; un message peut échouer tant que le modèle n’est pas accepté.';
+      }
+    }
+    return {
+      access, label, authorized, keyPresent,
+      modelsCount: models.length, visible, message,
+      proAuthorizedGuests,
+      keyFormat: access === 'pro' ? configBooleans().proKeyFormat : null,
+      lastCheck: check,
+    };
+  });
+}
+function authorizedGuestModels(guest) {
   const models = [];
-  for (const access of ['standard', 'pro', 'max']) {
+  for (const access of ['standard', 'max']) {
     if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
-    const allowed = allowedModelsForAccess(access);
+    const allowed = [...new Set(allowedModelsForAccess(access))];
     const ids = publicModelIds(allowed);
     for (const upstreamId of allowed) {
       models.push(Object.assign(
-        publicModelSummary(upstreamId, access, ids.get(upstreamId)), { access }));
+        guestModelSummary(upstreamId, access, ids.get(upstreamId)), { access }));
     }
+  }
+  // Pro : tous les modèles du catalogue lu en direct, uniquement pour
+  // cette personne si elle est autorisée individuellement.
+  if (guestProAllowed(guest)) {
+    for (const model of proCatalogCache.models) models.push(Object.assign({}, model));
   }
   return models;
 }
@@ -1357,7 +1574,7 @@ function guestSessionPayload(guest) {
     authenticated: true,
     available: Boolean(state.settings.guestEnabled),
     guest: guestSelfSummary(guest),
-    models: authorizedGuestModels(),
+    models: authorizedGuestModels(guest),
   };
 }
 function guestSummary(guest) {
@@ -1368,6 +1585,7 @@ function guestSummary(guest) {
     shortId: guest.id.slice(0, 8),
     kind: guest.kind || 'shared',
     name: guest.kind === 'named' ? guest.name : null,
+    proAllowed: guest.kind === 'named' && guest.proAllowed === true,
     codeStatus: guest.codeStatus || null,
     codeCreatedAt: guest.codeCreatedAt || null,
     codeUsedAt: guest.codeUsedAt || null,
@@ -1407,12 +1625,16 @@ function statsPayload() {
     namedGuests: guests.filter((g) => g.kind === 'named').length,
     pendingGuests: guests.filter((g) => g.codeStatus === 'pending').length,
     revokedGuests: guests.filter((g) => g.codeStatus === 'revoked').length,
+    proGuests: guests.filter((g) => g.proAllowed && g.codeStatus !== 'revoked').length,
     totalMessageQuota: guests.reduce((sum, g) => sum + (g.messageQuota || 0), 0),
     totalMessagesUsed: guests.reduce((sum, g) => sum + (g.messagesUsed || 0), 0),
     totalMessagesRemaining: guests.reduce((sum, g) => sum + (g.messagesRemaining || 0), 0),
     settings: Object.assign(clone(state.settings), {
-      allowedModels: state.settings.allowedModels.map((id) =>
+      allowedModels: state.settings.allowedModelsStandard.map((id) =>
         STANDARD_BY_UPSTREAM_ID.has(id) ? publicModelId(id) : id),
+      allowedModelsStandard: state.settings.allowedModelsStandard.map((id) =>
+        STANDARD_BY_UPSTREAM_ID.has(id) ? publicModelId(id) : id),
+      allowedModelsPro: state.settings.allowedModelsPro.slice(),
       allowedModelsMax: state.settings.allowedModelsMax.map((id) =>
         MAX_BY_UPSTREAM_ID.has(id)
           ? [...MAX_BY_PUBLIC_ID.entries()].find(([, up]) => up === id)[0]
@@ -1420,6 +1642,7 @@ function statsPayload() {
     }),
     guests,
     config: configBooleans(),
+    accessDiagnostics: accessDiagnostics(),
   };
 }
 function notifyAdmin(force) {
@@ -1570,7 +1793,9 @@ function fetchUpstreamModelsRaw(access, key) {
           const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           const raw = Array.isArray(data) ? data
             : (Array.isArray(data.data) ? data.data
-              : (Array.isArray(data.models) ? data.models : []));
+              : (Array.isArray(data.models) ? data.models
+                : (Array.isArray(data.items) ? data.items
+                  : (Array.isArray(data.results) ? data.results : []))));
           resolve(raw.filter((m) => m && typeof m.id === 'string' && m.id));
         } catch {
           const err = new Error('upstream-models-json');
@@ -1613,7 +1838,14 @@ function requireAdmin(req, res) {
   return true;
 }
 function validateGuestMessages(messages) {
-  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 256) return null;
+  if (!Array.isArray(messages) || messages.length < 1) return null;
+  // Limite documentée Pro : 256 messages. Historique tronqué proprement
+  // (message système conservé + derniers échanges), jamais rejeté en bloc.
+  if (messages.length > 256) {
+    const first = messages[0];
+    messages = first && first.role === 'system'
+      ? [first, ...messages.slice(-255)] : messages.slice(-256);
+  }
   let totalChars = 0;
   const clean = [];
   for (const message of messages) {
@@ -1698,6 +1930,7 @@ async function handleGuest(req, res, pathname) {
       if (namedGuest.codeStatus === 'used') {
         if (currentGuest && currentGuest.id === namedGuest.id) {
           clearLoginFailures(req, 'guest');
+          if (guestProAllowed(namedGuest)) await refreshProCatalog(false);
           namedGuest.lastSeenAt = Date.now();
           try { saveState(); } catch { /* session déjà valide en mémoire */ }
           notifyAdmin();
@@ -1729,6 +1962,7 @@ async function handleGuest(req, res, pathname) {
       namedGuest.sessionHash = sessionHash(token);
       namedGuest.expiresAt = now + state.settings.sessionDays * 24 * 60 * 60 * 1000;
       namedGuest.lastSeenAt = now;
+      if (guestProAllowed(namedGuest)) await refreshProCatalog(false);
       try { saveState(); } catch {
         Object.assign(namedGuest, previous);
         return sendJsonError(res, 500, 'Impossible d’enregistrer la session invité.', 'server_error');
@@ -1769,6 +2003,7 @@ async function handleGuest(req, res, pathname) {
         id: crypto.randomBytes(6).toString('hex'),
         kind: 'shared',
         name: null,
+        proAllowed: false,
         messageQuota: DEFAULT_MESSAGE_QUOTA,
         messagesUsed: 0,
         quotaMigratedAt: null,
@@ -1844,7 +2079,6 @@ async function handleGuest(req, res, pathname) {
     if (!guest) return;
     res.writeHead(200, Object.assign({}, securityHeaders(), {
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no',
       Connection: 'keep-alive',
     }));
@@ -1897,39 +2131,63 @@ async function handleGuest(req, res, pathname) {
     guest.lastSeenAt = Date.now();
     const accesses = { standard: [], pro: [], max: [] };
     const data = [];
-    let lastError = null;
-    for (const access of ['standard', 'pro', 'max']) {
+    for (const access of ['standard', 'max']) {
       if (!state.settings.allowedAccess[access] || !upstreamKey(access)) continue;
-      const allowed = allowedModelsForAccess(access);
+      const allowed = [...new Set(allowedModelsForAccess(access))];
+      if (!allowed.length) continue;
       const publicIds = publicModelIds(allowed);
+      // Correction v15.2 : les modèles autorisés par l'admin sont la
+      // source de vérité de l'affichage invité. La liste amont ne sert
+      // qu'à enrichir les métadonnées des modèles correspondants ; elle
+      // ne peut plus faire disparaître un accès autorisé et configuré,
+      // que l'appel échoue (400, 401, 402, 403, 404, 429, 5xx) ou
+      // renvoie des identifiants différents. L'échec reste visible dans
+      // le diagnostic admin, et un message réel échoue avec une erreur
+      // française claire sans consommer le quota.
+      const rawById = new Map();
       try {
         const rawModels = await fetchUpstreamModelsRaw(access, upstreamKey(access));
         for (const raw of rawModels) {
-          if (!allowed.includes(raw.id)) continue;
-          const summary = publicModelSummary(raw, access, publicIds.get(raw.id));
-          accesses[access].push(summary);
-          data.push(Object.assign({}, summary, { access }));
-        }
-      } catch (err) {
-        lastError = err;
-        // Repli catalogue serveur sur indisponibilité (jamais sur clé
-        // refusée) pour les accès dont le catalogue est connu du serveur.
-        const status = err && err.status ? err.status : 502;
-        if ((access === 'standard' || access === 'max') &&
-            ![400, 401, 402, 403, 404].includes(status)) {
-          for (const upstreamId of allowed) {
-            const summary = publicModelSummary(
-              upstreamId, access, publicIds.get(upstreamId));
-            accesses[access].push(summary);
-            data.push(Object.assign({}, summary, { access }));
+          if (raw && typeof raw.id === 'string' && !rawById.has(raw.id)) {
+            rawById.set(raw.id, raw);
           }
         }
+        const matched = allowed.filter((id) => rawById.has(id)).length;
+        lastAccessChecks[access] = {
+          state: matched === allowed.length ? 'ok' : 'different',
+          upstreamStatus: 200,
+          authorizedCount: allowed.length,
+          matchedCount: matched,
+          checkedAt: Date.now(),
+        };
+      } catch (err) {
+        lastAccessChecks[access] = {
+          state: 'fallback',
+          upstreamStatus: err && err.status ? err.status : 502,
+          authorizedCount: allowed.length,
+          matchedCount: 0,
+          checkedAt: Date.now(),
+        };
+      }
+      for (const upstreamId of allowed) {
+        const summary = guestModelSummary(
+          rawById.get(upstreamId) || upstreamId, access,
+          publicIds.get(upstreamId));
+        accesses[access].push(summary);
+        data.push(Object.assign({}, summary, { access }));
       }
     }
-    if (!data.length && lastError) {
-      return sendJsonError(res, 502,
-        'Impossible de charger les modèles autorisés pour le moment. Réessaie dans un moment.',
-        'upstream_error');
+    // Pro v16 : tous les modèles activés pour la clé serveur, lus en
+    // direct, uniquement si cette personne est autorisée individuellement.
+    // Non autorisé ou code commun : aucun appel amont, aucun modèle Pro.
+    if (guestProAllowed(guest)) {
+      const catalog = await refreshProCatalog(true);
+      for (const model of catalog.models) {
+        const summary = Object.assign({}, model);
+        delete summary.access;
+        accesses.pro.push(summary);
+        data.push(Object.assign({}, model));
+      }
     }
     notifyAdmin();
     return sendJson(res, 200, { data, accesses });
@@ -1960,21 +2218,49 @@ async function handleGuest(req, res, pathname) {
     if (!upstreamKey(access)) {
       return sendJsonError(res, 503, 'Cet accès invité n’est pas configuré côté serveur.', 'guest_access_not_configured');
     }
+    // Pro par personne, imposé côté serveur : invité nommé autorisé
+    // individuellement uniquement. Code commun et non-autorisés refusés
+    // avant tout appel amont, quota intact.
+    if (access === 'pro' && !(guest.kind === 'named' && guest.proAllowed === true)) {
+      return sendJsonError(res, 403,
+        'Cartel Pro est réservé aux personnes autorisées. Demande à l’administrateur.',
+        'guest_pro_forbidden');
+    }
     // Le navigateur envoie l'identifiant public neutre ; l'identifiant
-    // amont réel est résolu ici, dans la liste autorisée par l'admin.
-    // L'ancien identifiant amont reste accepté en entrée (jamais renvoyé)
-    // pour ne pas casser une session ouverte avant la v13.
-    const guestAllowedModels = allowedModelsForAccess(access);
-    const guestPublicIds = publicModelIds(guestAllowedModels);
-    const guestUpstreamModel = typeof body.model === 'string'
-      ? (guestAllowedModels.find(
-          (id) => guestPublicIds.get(id) === body.model) ||
-        (guestAllowedModels.includes(body.model) ? body.model : null))
-      : null;
+    // amont réel, casse exacte préservée, est résolu ici côté serveur.
+    let guestUpstreamModel = null;
+    let guestPublicModel = null;
+    if (access === 'pro') {
+      // Tous les modèles activés pour la clé serveur : résolution dans
+      // le catalogue lu en direct, jamais dans une liste manuelle.
+      if (typeof body.model === 'string') {
+        guestUpstreamModel = resolvePublicModel('pro', ENV.proKey, body.model);
+        if (!guestUpstreamModel) {
+          const catalog = await refreshProCatalog(true);
+          guestUpstreamModel = resolvePublicModel('pro', ENV.proKey, body.model);
+          if (!guestUpstreamModel && catalog.state === 'fallback' &&
+              !catalog.models.length) {
+            return sendJsonError(res, 502,
+              'Cartel Pro est temporairement indisponible. Réessaie dans un moment.',
+              'upstream_unavailable');
+          }
+        }
+      }
+      guestPublicModel = typeof body.model === 'string' ? body.model : null;
+    } else {
+      const guestAllowedModels = allowedModelsForAccess(access);
+      const guestPublicIds = publicModelIds(guestAllowedModels);
+      guestUpstreamModel = typeof body.model === 'string'
+        ? (guestAllowedModels.find(
+            (id) => guestPublicIds.get(id) === body.model) ||
+          (guestAllowedModels.includes(body.model) ? body.model : null))
+        : null;
+      guestPublicModel = guestUpstreamModel
+        ? guestPublicIds.get(guestUpstreamModel) : null;
+    }
     if (!guestUpstreamModel) {
       return sendJsonError(res, 403, 'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
     }
-    const guestPublicModel = guestPublicIds.get(guestUpstreamModel);
     const messages = validateGuestMessages(body.messages);
     if (!messages) {
       return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
@@ -2004,6 +2290,14 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 429,
         'Trop de générations invitées en cours. Réessaie dans un moment.',
         'guest_concurrency_limit', { 'Retry-After': '15' });
+    }
+    if (access === 'pro') {
+      const retryAfter = proRateRetryAfter(guest.id);
+      if (retryAfter) {
+        return sendJsonError(res, 429,
+          'Trop de messages Cartel Pro en peu de temps. Attends un moment puis réessaie.',
+          'guest_pro_rate_limited', { 'Retry-After': String(retryAfter) });
+      }
     }
     const requestedTokens = Number(body.max_tokens);
     const payload = {
@@ -2121,12 +2415,24 @@ async function handleGuest(req, res, pathname) {
       notifyGuest(guest, 'guest');
     };
 
-    const upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
+    // Retry unique documenté : 429/502/503/504 seulement, jamais
+    // 400/401/403/404/413, avant toute réponse envoyée, quota réservé
+    // une seule fois et remboursé seulement en échec final.
+    let upstreamReq = null;
+    let attempt = 0;
+    const startAttempt = () => {
+      attempt += 1;
+      upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
       const status = upstreamRes.statusCode || 502;
       if (status < 200 || status >= 300) {
         const retryAfter = retryAfterHeader(upstreamRes.headers['retry-after']);
         upstreamRes.resume();
         upstreamRes.on('end', () => {
+          if (attempt === 1 && [429, 502, 503, 504].includes(status) &&
+              (!retryAfter || Number(retryAfter) <= 2) && !res.destroyed) {
+            setTimeout(startAttempt, retryAfter ? Number(retryAfter) * 1000 : 300);
+            return;
+          }
           finish(true);
           const extra = retryAfter ? { 'Retry-After': retryAfter } : {};
           if (status === 429) {
@@ -2149,7 +2455,12 @@ async function handleGuest(req, res, pathname) {
             return sendJsonError(res, 403,
               'Ce modèle n’est pas disponible avec l’accès invité configuré.', 'upstream_model_unavailable', extra);
           }
-          if (status === 503 || status === 504) {
+          if (status === 413) {
+            return sendJsonError(res, 413,
+              'Conversation trop volumineuse. Commence une nouvelle conversation ou raccourcis l’image.',
+              'upstream_too_large', extra);
+          }
+          if (status === 502 || status === 503 || status === 504) {
             return sendJsonError(res, status,
               'Service de discussion temporairement indisponible. Réessaie dans un moment.',
               'upstream_unavailable', extra);
@@ -2185,10 +2496,12 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 502,
         'Service de discussion indisponible pour le moment. Réessaie dans un moment.',
         'upstream_error');
-    });
-    req.on('aborted', () => upstreamReq.destroy());
+      });
+    };
+    startAttempt();
+    req.on('aborted', () => { if (upstreamReq) upstreamReq.destroy(); });
     res.on('close', () => {
-      if (!res.writableEnded) upstreamReq.destroy();
+      if (!res.writableEnded && upstreamReq) upstreamReq.destroy();
       finish(false);
     });
     return;
@@ -2270,7 +2583,6 @@ async function handleAdmin(req, res, pathname) {
     }
     res.writeHead(200, Object.assign({}, securityHeaders(), {
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no',
       Connection: 'keep-alive',
     }));
@@ -2288,9 +2600,10 @@ async function handleAdmin(req, res, pathname) {
     '/api/admin/guests',
     '/api/admin/guests/revoke-all',
     '/api/admin/usage/reset',
+    '/api/admin/pro-test',
   ];
   const guestActionMatch =
-    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|regenerate-code|quota|reset-messages|reset-tokens|disconnect)$/.exec(pathname);
+    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|regenerate-code|quota|reset-messages|reset-tokens|disconnect|pro-access)$/.exec(pathname);
   if (!mutationPaths.includes(pathname) && !guestActionMatch) {
     req.resume();
     return sendJsonError(res, 404, 'Introuvable.', 'not_found');
@@ -2311,7 +2624,17 @@ async function handleAdmin(req, res, pathname) {
     if (!body) return;
     let next;
     try {
-      next = sanitizeSettings(Object.assign(clone(state.settings), body));
+      const mergedSettings = Object.assign(clone(state.settings), body);
+      // Ancien client : la liste commune alimente Standard et Pro.
+      if (body.allowedModels !== undefined) {
+        if (body.allowedModelsStandard === undefined) {
+          mergedSettings.allowedModelsStandard = clone(body.allowedModels);
+        }
+        if (body.allowedModelsPro === undefined) {
+          mergedSettings.allowedModelsPro = clone(body.allowedModels);
+        }
+      }
+      next = sanitizeSettings(mergedSettings);
     } catch (err) {
       return sendJsonError(res, 400, err.message || 'Réglages invalides.', 'invalid_settings');
     }
@@ -2321,9 +2644,39 @@ async function handleAdmin(req, res, pathname) {
       state.settings = previous;
       return sendJsonError(res, 500, 'Impossible d’enregistrer les réglages.', 'server_error');
     }
+    if (state.settings.allowedAccess.pro && ENV.proKey) {
+      await refreshProCatalog(true);
+    }
     notifyAdmin();
     notifyAllGuests('guest');
     return sendJson(res, 200, statsPayload());
+  }
+
+  if (pathname === '/api/admin/pro-test') {
+    req.resume();
+    if (!ENV.proKey) {
+      return sendJson(res, 200, {
+        ok: false, access: 'pro', modelsCount: 0, upstreamStatus: null,
+        keyFormat: 'absent',
+        message: 'Clé Cartel Pro absente côté serveur. Ajoute la variable puis redéploie.',
+        stats: statsPayload(),
+      });
+    }
+    const catalog = await refreshProCatalog(true);
+    const ok = catalog.state === 'ok';
+    notifyAdmin();
+    notifyAllGuests('guest');
+    return sendJson(res, 200, {
+      ok, access: 'pro', modelsCount: catalog.models.length,
+      upstreamStatus: catalog.upstreamStatus,
+      keyFormat: configBooleans().proKeyFormat,
+      message: ok
+        ? 'Connexion Pro OK : ' + catalog.models.length +
+          ' modèles activés pour la clé serveur.'
+        : 'Connexion Pro en échec (code ' + catalog.upstreamStatus +
+          '). Vérifie la clé serveur et les modèles activés.',
+      stats: statsPayload(),
+    });
   }
 
   if (pathname === '/api/admin/guest-code') {
@@ -2349,9 +2702,16 @@ async function handleAdmin(req, res, pathname) {
     if (!body) return;
     let name;
     let messageQuota;
+    let proAllowed = false;
     try {
       name = validateGuestName(body.name);
       messageQuota = validateMessageQuota(body.messageQuota, body.tokenQuota);
+      if (body.proAllowed !== undefined) {
+        if (typeof body.proAllowed !== 'boolean') {
+          throw new Error('L’autorisation Pro doit être un booléen.');
+        }
+        proAllowed = body.proAllowed;
+      }
     } catch (err) {
       return sendJsonError(res, 400, err.message || 'Invitation invalide.', 'invalid_guest_invitation');
     }
@@ -2370,6 +2730,7 @@ async function handleAdmin(req, res, pathname) {
       id: guestId,
       kind: 'named',
       name,
+      proAllowed,
       messageQuota,
       messagesUsed: 0,
       quotaMigratedAt: null,
@@ -2418,6 +2779,32 @@ async function handleAdmin(req, res, pathname) {
       return sendJsonError(res, 404, 'Invité introuvable.', 'guest_not_found');
     }
 
+    if (action === 'pro-access') {
+      const body = await readJson(req, res, 16 * 1024);
+      if (!body) return;
+      if (guest.kind !== 'named') {
+        return sendJsonError(res, 400,
+          'Seul un invité nommé peut être autorisé pour Cartel Pro.',
+          'guest_pro_not_applicable');
+      }
+      if (typeof body.proAllowed !== 'boolean') {
+        return sendJsonError(res, 400,
+          'L’autorisation Pro doit être un booléen.', 'invalid_pro_access');
+      }
+      const previous = guest.proAllowed === true;
+      guest.proAllowed = body.proAllowed;
+      try { saveState(); } catch {
+        guest.proAllowed = previous;
+        return sendJsonError(res, 500,
+          'Impossible d’enregistrer l’autorisation Pro.', 'server_error');
+      }
+      if (guest.proAllowed && state.settings.allowedAccess.pro && ENV.proKey) {
+        await refreshProCatalog(false);
+      }
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
+      return sendJson(res, 200, statsPayload());
+    }
     if (action === 'quota') {
       const body = await readJson(req, res, 16 * 1024);
       if (!body) return;
@@ -2680,8 +3067,8 @@ const server = http.createServer((req, res) => {
       return send(res, 200, JSON.stringify({
         ok: true,
         app: 'cartel-ai',
-        version: '2.0.0',
-      }), 'application/json; charset=utf-8', { 'Cache-Control': 'no-store' });
+        version: APP_VERSION,
+      }), 'application/json; charset=utf-8');
     }
 
     if (pathname === '/' || pathname === '/invite' || pathname === '/invite/') {
@@ -2700,14 +3087,12 @@ const server = http.createServer((req, res) => {
     };
     const staticName = STATIC_FILES[pathname];
     if (!staticName) {
-      return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8',
-        { 'Cache-Control': 'no-store' });
+      return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
     }
     const filePath = path.join(PUBLIC_DIR, staticName);
     fs.stat(filePath, (err, st) => {
       if (err || !st.isFile()) {
-        return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8',
-          { 'Cache-Control': 'no-store' });
+        return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
       }
       const ext = path.extname(filePath).toLowerCase();
       // Anti-cache renforcé : HTML et JS ne sont jamais conservés, pour
@@ -2715,10 +3100,7 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, Object.assign({}, securityHeaders(), {
         'Content-Type': MIME[ext] || 'application/octet-stream',
         'Content-Length': st.size,
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
-        Pragma: 'no-cache',
-        Expires: '0',
-      }));
+      }, ext === '.html' ? { 'Clear-Site-Data': '"cache"' } : {}));
       if (req.method === 'HEAD') return res.end();
       fs.createReadStream(filePath).pipe(res);
     });
