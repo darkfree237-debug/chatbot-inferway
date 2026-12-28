@@ -1,12 +1,7 @@
 'use strict';
-/* Cartel AI — logique navigateur, zéro dépendance, trois accès neutres.
-   Chaque clé reste dans localStorage, séparée par accès. Le navigateur ne
-   parle qu'à cette origine : modèles et chat passent par le serveur de
-   l'app, qui transmet la clé sans la stocker ni la journaliser. Les
-   identifiants de modèles affichés sont les identifiants publics neutres
-   servis par le serveur. */
+/* Cartel AI — interface, trois accès : Standard, Pro, Max. */
 const GUEST_MODE = window.location.pathname === '/invite' || window.location.pathname === '/invite/';
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.3.0';
 /* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, toutes les
    requêtes en no-store. Si un onglet restauré (bfcache) ou revenu au premier
    plan exécute une ancienne version, il se recharge une fois vers la version
@@ -74,13 +69,113 @@ const PROVIDERS = {
   max: { id: 'max', label: 'Cartel Max',
     lsKey: 'cartel_max_api_key', defaultModel: 'cartel/glm-5.3-flash' },
 };
+/* Logos de modèles v17.1, intégrés localement, aucun appel externe.
+   Tracés officiels par famille : Simple Icons 16.35.0 (CC0 1.0) pour
+   Claude, Anthropic, Google, Gemini, Meta, Qwen, DeepSeek, Mistral AI,
+   Kimi, GLM, NVIDIA, Perplexity, MiniMax, Xiaomi, ByteDance et
+   PaddlePaddle ; Font Awesome Free 7.3.1 (CC BY 4.0, attribution dans le
+   README) pour OpenAI et Microsoft. Les marques restent la propriété de
+   leurs détenteurs, usage d'identification uniquement. Familles sans
+   source sous licence compatible : monogramme propre, jamais un faux
+   logo officiel. */
+const MODEL_LOGOS = {
+  claude: { label: "Claude", color: '#D97757', viewBox: '0 0 24 24', path: 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z' },
+  anthropic: { label: "Anthropic", color: '#E8E3D9', viewBox: '0 0 24 24', path: 'M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z' },
+  google: { label: "Google", color: '#4285F4', viewBox: '0 0 24 24', path: 'M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133-1.147 1.147-2.933 2.4-6.053 2.4-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0 5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36 2.16-2.16 2.84-5.213 2.84-7.667 0-.76-.053-1.467-.173-2.053H12.48z' },
+  gemini: { label: "Gemini", color: '#8E75B2', viewBox: '0 0 24 24', path: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81' },
+  meta: { label: "Meta", color: '#4D9FFF', viewBox: '0 0 24 24', path: 'M6.915 4.03c-1.968 0-3.683 1.28-4.871 3.113C.704 9.208 0 11.883 0 14.449c0 .706.07 1.369.21 1.973a6.624 6.624 0 0 0 .265.86 5.297 5.297 0 0 0 .371.761c.696 1.159 1.818 1.927 3.593 1.927 1.497 0 2.633-.671 3.965-2.444.76-1.012 1.144-1.626 2.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152 3.595c.724 1.21 1.665 2.556 2.47 3.314 1.046.987 1.992 1.22 3.06 1.22 1.075 0 1.876-.355 2.455-.843a3.743 3.743 0 0 0 .81-.973c.542-.939.861-2.127.861-3.745 0-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047 0-2.088.467-3.053 1.308-.652.57-1.257 1.29-1.82 2.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16 2.053c1.147 0 2.188.758 2.992 1.999 1.132 1.748 1.647 4.195 1.647 6.4 0 1.548-.368 2.9-1.839 2.9-.58 0-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908 44.908 0 0 0-1.255-1.98c.07-.109.141-.224.211-.327 1.12-1.667 2.118-2.602 3.358-2.602zm-10.201.553c1.265 0 2.058.791 2.675 1.446.307.327.737.871 1.234 1.579l-1.02 1.566c-.757 1.163-1.882 3.017-2.837 4.338-1.191 1.649-1.81 1.817-2.486 1.817-.524 0-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046 0-2.221.63-4.535 1.66-6.088.454-.687.964-1.226 1.533-1.533a2.264 2.264 0 0 1 1.088-.285z' },
+  qwen: { label: "Qwen", color: '#8B7CFF', viewBox: '0 0 24 24', path: 'M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z' },
+  deepseek: { label: "DeepSeek", color: '#6E9BFF', viewBox: '0 0 24 24', path: 'M23.748 4.651c-.254-.124-.364.113-.512.233-.051.04-.094.09-.137.137-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.155-.708-.311-.955-.65-.172-.24-.219-.509-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588M11.58 18.168c-2.088-1.642-3.101-2.183-3.52-2.16-.39.024-.32.472-.234.763.09.288.207.487.371.74.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.168-1.361-.801-2.5-1.86-3.301-3.306-.775-1.393-1.225-2.888-1.299-4.482-.02-.385.094-.522.477-.592a4.7 4.7 0 0 1 1.53-.038c2.131.311 3.946 1.264 5.467 2.774.868.86 1.525 1.887 2.202 2.89.72 1.066 1.494 2.082 2.48 2.915.348.291.626.513.892.677-.802.09-2.14.109-3.055-.615zm1.001-6.44a.306.306 0 0 1 .415-.287.3.3 0 0 1 .113.074.3.3 0 0 1 .086.214c0 .17-.136.307-.308.307a.303.303 0 0 1-.306-.307m3.11 1.596c-.2.081-.4.151-.591.16a1.25 1.25 0 0 1-.798-.254c-.274-.23-.47-.358-.551-.758a1.7 1.7 0 0 1 .015-.588c.07-.327-.007-.537-.238-.727-.188-.156-.426-.199-.689-.199a.6.6 0 0 1-.254-.078.253.253 0 0 1-.114-.358 1 1 0 0 1 .192-.21c.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.392.451.462.576.685.915.176.264.336.536.446.848.066.194-.02.353-.25.45' },
+  mistral: { label: "Mistral AI", color: '#FA520F', viewBox: '0 0 24 24', path: 'M17.143 3.429v3.428h-3.429v3.429h-3.428V6.857H6.857V3.43H3.43v13.714H0v3.428h10.286v-3.428H6.857v-3.429h3.429v3.429h3.429v-3.429h3.428v3.429h-3.428v3.428H24v-3.428h-3.43V3.429z' },
+  kimi: { label: "Kimi", color: '#E8E8E8', viewBox: '0 0 24 24', path: 'M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441' },
+  glm: { label: "GLM", color: '#E8E8E8', viewBox: '0 0 24 24', path: 'M12.606 1.806l-1.677 2.388c-0.258 0.374-0.697 0.606-1.161 0.606h-9.162V1.794C0.594 1.806 12.606 1.806 12.606 1.806zM24 1.806L9.6 22.206 0 22.206 14.4 1.806zM11.394 22.206l1.69-2.4c0.258-0.374 0.697-0.606 1.161-0.606h9.149v3.006H11.394z' },
+  nvidia: { label: "NVIDIA", color: '#76B900', viewBox: '0 0 24 24', path: 'M8.948 8.798v-1.43a6.7 6.7 0 0 1 .424-.018c3.922-.124 6.493 3.374 6.493 3.374s-2.774 3.851-5.75 3.851c-.398 0-.787-.062-1.158-.185v-4.346c1.528.185 1.837.857 2.747 2.385l2.04-1.714s-1.492-1.952-4-1.952a6.016 6.016 0 0 0-.796.035m0-4.735v2.138l.424-.027c5.45-.185 9.01 4.47 9.01 4.47s-4.08 4.964-8.33 4.964c-.37 0-.733-.035-1.095-.097v1.325c.3.035.61.062.91.062 3.957 0 6.82-2.023 9.593-4.408.459.371 2.34 1.263 2.73 1.652-2.633 2.208-8.772 3.984-12.253 3.984-.335 0-.653-.018-.971-.053v1.864H24V4.063zm0 10.326v1.131c-3.657-.654-4.673-4.46-4.673-4.46s1.758-1.944 4.673-2.262v1.237H8.94c-1.528-.186-2.73 1.245-2.73 1.245s.68 2.412 2.739 3.11M2.456 10.9s2.164-3.197 6.5-3.533V6.201C4.153 6.59 0 10.653 0 10.653s2.35 6.802 8.948 7.42v-1.237c-4.84-.6-6.492-5.936-6.492-5.936z' },
+  perplexity: { label: "Perplexity", color: '#1FB8CD', viewBox: '0 0 24 24', path: 'M22.3977 7.0896h-2.3106V.0676l-7.5094 6.3542V.1577h-1.1554v6.1966L4.4904 0v7.0896H1.6023v10.3976h2.8882V24l6.932-6.3591v6.2005h1.1554v-6.0469l6.9318 6.1807v-6.4879h2.8882V7.0896zm-3.4657-4.531v4.531h-5.355l5.355-4.531zm-13.2862.0676 4.8691 4.4634H5.6458V2.6262zM2.7576 16.332V8.245h7.8476l-6.1149 6.1147v1.9723H2.7576zm2.8882 5.0404v-3.8852h.0001v-2.6488l5.7763-5.7764v7.0111l-5.7764 5.2993zm12.7086.0248-5.7766-5.1509V9.0618l5.7766 5.7766v6.5588zm2.8882-5.0652h-1.733v-1.9723L13.3948 8.245h7.8478v8.087z' },
+  minimax: { label: "MiniMax", color: '#E73562', viewBox: '0 0 24 24', path: 'M11.43 3.92a.86.86 0 1 0-1.718 0v14.236a1.999 1.999 0 0 1-3.997 0V9.022a.86.86 0 1 0-1.718 0v3.87a1.999 1.999 0 0 1-3.997 0V11.49a.57.57 0 0 1 1.139 0v1.404a.86.86 0 0 0 1.719 0V9.022a1.999 1.999 0 0 1 3.997 0v9.134a.86.86 0 0 0 1.719 0V3.92a1.998 1.998 0 1 1 3.996 0v11.788a.57.57 0 1 1-1.139 0zm10.572 3.105a2 2 0 0 0-1.999 1.997v7.63a.86.86 0 0 1-1.718 0V3.923a1.999 1.999 0 0 0-3.997 0v16.16a.86.86 0 0 1-1.719 0V18.08a.57.57 0 1 0-1.138 0v2a1.998 1.998 0 0 0 3.996 0V3.92a.86.86 0 0 1 1.719 0v12.73a1.999 1.999 0 0 0 3.996 0V9.023a.86.86 0 1 1 1.72 0v6.686a.57.57 0 0 0 1.138 0V9.022a2 2 0 0 0-1.998-1.997' },
+  xiaomi: { label: "Xiaomi", color: '#FF6900', viewBox: '0 0 24 24', path: 'M12 0C8.016 0 4.756.255 2.493 2.516.23 4.776 0 8.033 0 12.012c0 3.98.23 7.235 2.494 9.497C4.757 23.77 8.017 24 12 24c3.983 0 7.243-.23 9.506-2.491C23.77 19.247 24 15.99 24 12.012c0-3.984-.233-7.243-2.502-9.504C19.234.252 15.978 0 12 0zM4.906 7.405h5.624c1.47 0 3.007.068 3.764.827.746.746.827 2.233.83 3.676v4.54a.15.15 0 0 1-.152.147h-1.947a.15.15 0 0 1-.152-.148V11.83c-.002-.806-.048-1.634-.464-2.051-.358-.36-1.026-.441-1.72-.458H7.158a.15.15 0 0 0-.151.147v6.98a.15.15 0 0 1-.152.148H4.906a.15.15 0 0 1-.15-.148V7.554a.15.15 0 0 1 .15-.149zm12.131 0h1.949a.15.15 0 0 1 .15.15v8.892a.15.15 0 0 1-.15.148h-1.949a.15.15 0 0 1-.151-.148V7.554a.15.15 0 0 1 .151-.149zM8.92 10.948h2.046c.083 0 .15.066.15.147v5.352a.15.15 0 0 1-.15.148H8.92a.15.15 0 0 1-.152-.148v-5.352a.15.15 0 0 1 .152-.147Z' },
+  bytedance: { label: "ByteDance", color: '#4DA3FF', viewBox: '0 0 24 24', path: 'M19.8772 1.4685L24 2.5326v18.9426l-4.1228 1.0563V1.4685zm-13.3481 9.428l4.115 1.0641v8.9786l-4.115 1.0642v-11.107zM0 2.572l4.115 1.0642v16.7354L0 21.428V2.572zm17.4553 5.6205v11.107l-4.1228-1.0642V9.2568l4.1228-1.0642z' },
+  paddle: { label: "PaddlePaddle", color: '#4DA3FF', viewBox: '0 0 24 24', path: 'M12.17185 4.8315c-.6339 0-1.15033.51448-1.15033 1.14833s.51643 1.15033 1.15033 1.15033 1.14833-.51643 1.14833-1.15033-.51448-1.14833-1.14833-1.14833zm9.9916 0c-.6339 0-1.15033.51448-1.15033 1.14833s.51643 1.15033 1.15033 1.15033c.6339 0 1.14833-.51643 1.14833-1.15033S22.7973 4.8315 22.16345 4.8315zM6.67238 8.00711c-.0331 0-.06258.01885-.07617.04883l-1.95298 4.29274H.75286c-.05136 0-.09805.02932-.11913.07616l-.62691 1.39832c-.02155.04809.01363.10351.0664.10351h3.85327l-2.32796 5.1208c-.02545.0559.01465.12108.07617.12108h1.6561c.0331 0 .06438-.02064.07812-.05078l4.9977-10.99134c.02529-.0559-.01481-.11913-.07617-.11913zm3.4783 0c-.02484 0-.0483.01431-.0586.0371l-.58004 1.28513c-.01905.04216.01237.08984.05859.08984h1.02334c.21703-.00312.37745.01142.55466.03906.82499.12818 1.33602.73302 1.32412 1.5351-.01124.75786-.64035 1.36123-1.39832 1.36123H7.40865c-.06245 0-.11876.03691-.14452.09374l-.60935 1.33972c-.0295.0648.0188.13671.08984.13671h4.28495c1.77679 0 3.1942-1.5331 2.99592-3.2986-.1616-1.43981-1.34012-2.56875-2.81033-2.61894-.01327-.00047-.02641.0011-.03906.0039a.06152.06152 0 0 0-.02148-.0039zm6.4762 0c-.0331 0-.06438.0187-.07812.04883l-4.9977 10.99134c-.0253.0559.01676.12108.07812.12108h1.6561c.03294 0 .06259-.0208.07617-.05078l4.9997-10.99134c.02545-.0559-.01661-.11913-.07813-.11913zm3.4783 0c-.02498 0-.04633.01431-.05664.0371l-.58005 1.28513c-.01889.04216.01058.08984.05664.08984h1.02334c.21717-.00312.37744.01142.55465.03906.825.12818 1.33782.73302 1.32612 1.5351-.0114.75786-.64034 1.36123-1.39831 1.36123h-3.66778c-.06246 0-.11876.03691-.14452.09374l-.60935 1.33972c-.02934.0648.01864.13671.08984.13671h4.28494c1.7766 0 3.1961-1.5331 2.99782-3.2986-.16159-1.43981-1.34222-2.56875-2.81233-2.61894-.01343-.00047-.02642.0011-.03906.0039a.0611.0611 0 0 0-.02148-.0039z' },
+  openai: { label: "OpenAI", color: '#E8E8E8', viewBox: '0 0 512 512', path: 'M196.4 185.8l0-48.6c0-4.1 1.5-7.2 5.1-9.2l97.8-56.3c13.3-7.7 29.2-11.3 45.6-11.3 61.4 0 100.4 47.6 100.4 98.3 0 3.6 0 7.7-.5 11.8L343.3 111.1c-6.1-3.6-12.3-3.6-18.4 0L196.4 185.8zM424.7 375.2l0-116.2c0-7.2-3.1-12.3-9.2-15.9L287 168.4 329 144.3c3.6-2 6.7-2 10.2 0L437 200.7c28.2 16.4 47.1 51.2 47.1 85 0 38.9-23 74.8-59.4 89.6l0 0zM166.2 272.8l-42-24.6c-3.6-2-5.1-5.1-5.1-9.2l0-112.6c0-54.8 42-96.3 98.8-96.3 21.5 0 41.5 7.2 58.4 20L175.4 108.5c-6.1 3.6-9.2 8.7-9.2 15.9l0 148.5 0 0zm90.4 52.2l-60.2-33.8 0-71.7 60.2-33.8 60.2 33.8 0 71.7-60.2 33.8zm38.7 155.7c-21.5 0-41.5-7.2-58.4-20l100.9-58.4c6.1-3.6 9.2-8.7 9.2-15.9l0-148.5 42.5 24.6c3.6 2 5.1 5.1 5.1 9.2l0 112.6c0 54.8-42.5 96.3-99.3 96.3l0 0zM173.8 366.5L76.1 310.2c-28.2-16.4-47.1-51.2-47.1-85 0-39.4 23.6-74.8 59.9-89.6l0 116.7c0 7.2 3.1 12.3 9.2 15.9l128 74.2-42 24.1c-3.6 2-6.7 2-10.2 0zm-5.6 84c-57.9 0-100.4-43.5-100.4-97.3 0-4.1 .5-8.2 1-12.3l100.9 58.4c6.1 3.6 12.3 3.6 18.4 0l128.5-74.2 0 48.6c0 4.1-1.5 7.2-5.1 9.2l-97.8 56.3c-13.3 7.7-29.2 11.3-45.6 11.3l0 0zm127 60.9c62 0 113.7-44 125.4-102.4 57.3-14.9 94.2-68.6 94.2-123.4 0-35.8-15.4-70.7-43-95.7 2.6-10.8 4.1-21.5 4.1-32.3 0-73.2-59.4-128-128-128-13.8 0-27.1 2-40.4 6.7-23-22.5-54.8-36.9-89.6-36.9-62 0-113.7 44-125.4 102.4-57.3 14.8-94.2 68.6-94.2 123.4 0 35.8 15.4 70.7 43 95.7-2.6 10.8-4.1 21.5-4.1 32.3 0 73.2 59.4 128 128 128 13.8 0 27.1-2 40.4-6.7 23 22.5 54.8 36.9 89.6 36.9z' },
+  microsoft: { label: "Microsoft", color: '#4DA3FF', viewBox: '0 0 448 512', path: 'M0 32l214.6 0 0 214.6-214.6 0 0-214.6zm233.4 0l214.6 0 0 214.6-214.6 0 0-214.6zM0 265.4l214.6 0 0 214.6-214.6 0 0-214.6zm233.4 0l214.6 0 0 214.6-214.6 0 0-214.6z' },
+  xai: { label: "xAI", color: '#E8E8E8', monogram: 'xAI' },
+  cohere: { label: "Cohere", color: '#FF7759', monogram: 'Co' },
+  flux: { label: "FLUX", color: '#E8E8E8', monogram: 'FL' },
+  ibm: { label: "IBM", color: '#4DA3FF', monogram: 'IBM' },
+  stability: { label: "Stability AI", color: '#A78BFA', monogram: 'St' },
+  allen: { label: "Allen AI", color: '#4DA3FF', monogram: 'AI' },
+  internlm: { label: "InternLM", color: '#4DA3FF', monogram: 'In' },
+  openbmb: { label: "OpenBMB", color: '#4DA3FF', monogram: 'OB' },
+  nanbeige: { label: "Nanbeige", color: '#E8E8E8', monogram: 'Nb' },
+  ornith: { label: "Ornith", color: '#E8E8E8', monogram: 'Or' },
+  venice: { label: "Venice", color: '#E8E8E8', monogram: 'Ve' },
+  recursive: { label: "Recursive", color: '#E8E8E8', monogram: 'Re' },
+  radix: { label: "RadixArk", color: '#E8E8E8', monogram: 'Ra' },
+  dots: { label: "dots.ocr", color: '#E8E8E8', monogram: 'do' },
+  sao: { label: "Sao10K", color: '#E8E8E8', monogram: 'S1' },
+  huihui: { label: "Huihui", color: '#E8E8E8', monogram: 'Hu' },
+  davidau: { label: "DavidAU", color: '#E8E8E8', monogram: 'DA' },
+  empero: { label: "Empero", color: '#E8E8E8', monogram: 'Em' },
+  edama: { label: "Edama", color: '#E8E8E8', monogram: 'Ed' },
+  ifm: { label: "IFM", color: '#E8E8E8', monogram: 'IF' },
+  servicenow: { label: "ServiceNow", color: '#62D84E', monogram: 'SN' },
+  huggingface: { label: "Hugging Face", color: '#FFD21E', monogram: 'HF' },
+};
+function modelLogoKeyFor(model, provider) {
+  const meta = model && typeof model === 'object' ? model : null;
+  if (meta && typeof meta.logo === 'string' && MODEL_LOGOS[meta.logo]) return meta.logo;
+  const id = meta ? meta.id : model;
+  const text = ((meta && meta.family ? meta.family : '') + ' ' +
+    String(id || '')).toLowerCase();
+  const rules = [
+    [/claude/, 'claude'], [/anthropic/, 'anthropic'],
+    [/nano-banana|gemini/, 'gemini'], [/gemma|google/, 'google'],
+    [/gpt|chatgpt|openai/, 'openai'], [/llama|meta|muse/, 'meta'],
+    [/qwen|qwq/, 'qwen'], [/deepseek/, 'deepseek'],
+    [/mistral|mixtral|codestral|devstral|magistral|ministral/, 'mistral'],
+    [/grok|xai/, 'xai'], [/kimi|moonshot/, 'kimi'],
+    [/glm|z-ai|zai/, 'glm'], [/cohere|command|north/, 'cohere'],
+    [/nvidia|nemotron/, 'nvidia'], [/microsoft|phi-/, 'microsoft'],
+    [/flux/, 'flux'], [/perplexity|sonar/, 'perplexity'],
+    [/minimax/, 'minimax'], [/xiaomi|mimo/, 'xiaomi'],
+    [/granite|ibm/, 'ibm'], [/bytedance|seed|ui-tars/, 'bytedance'],
+    [/paddle|ocr/, 'paddle'], [/stability|stable-diffusion|sdxl/, 'stability'],
+    [/allen|olmo|tulu/, 'allen'], [/internlm/, 'internlm'],
+    [/minicpm|openbmb/, 'openbmb'], [/nanbeige/, 'nanbeige'],
+    [/ornith/, 'ornith'], [/venice|dolphin/, 'venice'],
+    [/recursive|flint/, 'recursive'], [/radix/, 'radix'],
+    [/dots/, 'dots'], [/lunaris|sao10k/, 'sao'], [/huihui/, 'huihui'],
+    [/davidau/, 'davidau'], [/empero/, 'empero'], [/edama/, 'edama'],
+    [/apriel|servicenow/, 'servicenow'], [/huggingface/, 'huggingface'],
+  ];
+  for (const [pattern, key] of rules) if (pattern.test(text)) return key;
+  return null;
+}
+function modelLogoHtml(model, provider, extraClass) {
+  const key = modelLogoKeyFor(model, provider);
+  const logo = key ? MODEL_LOGOS[key] : null;
+  const cls = 'model-logo' + (extraClass ? ' ' + extraClass : '');
+  if (!logo) {
+    const raw = String((model && model.id) || model || 'M').split('/').pop() || 'M';
+    const initials = raw.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'M';
+    return '<span class="' + cls + ' monogram" aria-hidden="true">' + esc(initials) + '</span>';
+  }
+  const title = GUEST_MODE ? 'Logo du modèle' : 'Logo ' + logo.label;
+  if (logo.path) {
+    return '<span class="' + cls + '" role="img" aria-label="' + esc(title) +
+      '" title="' + esc(title) + '"><svg width="18" height="18" viewBox="' +
+      logo.viewBox + '" aria-hidden="true"><path d="' + logo.path +
+      '" fill="' + logo.color + '"/></svg></span>';
+  }
+  return '<span class="' + cls + ' monogram" role="img" aria-label="' + esc(title) +
+    '" title="' + esc(title) + '" style="color:' + logo.color + '">' +
+    esc(logo.monogram) + '</span>';
+}
 function normalizeProviderId(id) {
   return PROVIDERS[id] ? id : 'standard';
 }
 /* Migration des conversations existantes vers les identifiants publics
    neutres : transformation générique du dernier segment, sans aucun
-   catalogue ni nom de service dans ce fichier. Les clés locales actuelles
-   (déjà neutres) et les conversations sont conservées telles quelles. */
+   Les conversations sont conservées telles quelles. */
 function publicModelId(id) {
   const raw = String(id || '').trim();
   if (!raw) return '';
@@ -114,13 +209,37 @@ function migrateNotice(content) {
 }
 function displayModelId(id) { return publicModelId(id || ''); }
 function providerInfo(id) { return PROVIDERS[normalizeProviderId(id)]; }
-/* Tous les appels passent par le serveur, même origine, pour les trois accès. */
+/* Appels même origine, trois accès. */
 function modelsRequest(info, key) {
   if (GUEST_MODE) return fetch('/api/guest/models', { credentials: 'same-origin', cache: 'no-store' });
   return fetch('/api/proxy/models', {
     method: 'POST', cache: 'no-store',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ access: info.id }),
+  });
+}
+function imageRequest(info, key, payload, signal) {
+  if (GUEST_MODE) return fetch('/api/guest/image', {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
+  });
+  return fetch('/api/proxy/image', {
+    method: 'POST', cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
+  });
+}
+function projectRequest(info, key, payload, signal) {
+  if (GUEST_MODE) return fetch('/api/guest/project', {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
+  });
+  return fetch('/api/proxy/project', {
+    method: 'POST', cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
   });
 }
 function chatRequest(info, key, payload, signal) {
@@ -158,9 +277,7 @@ function fmtCtx(v) {
   if (n >= 1e3) return Math.round(n / 1e3) + 'K';
   return String(n);
 }
-/* Les modèles arrivent déjà normalisés et neutres depuis le serveur :
-   identifiant public, libellé, famille, contexte, capacités et prix
-   seulement s'ils sont réellement connus côté serveur. */
+/* Modèles normalisés : identifiant, famille, contexte, capacités. */
 function normalizeModel(m, provider) {
   if (!m || typeof m !== 'object' || !m.id) return null;
   const id = publicModelId(m.id);
@@ -171,9 +288,14 @@ function normalizeModel(m, provider) {
     ctx: typeof m.ctx === 'string' ? m.ctx : '',
     vision: typeof m.vision === 'boolean' ? m.vision : null,
     reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : null,
+    imageGeneration: typeof m.imageGeneration === 'boolean' ? m.imageGeneration : null,
+    imageSizes: Array.isArray(m.imageSizes)
+      ? m.imageSizes.filter((x) => typeof x === 'string').slice(0, 24) : [],
+    files: typeof m.files === 'boolean' ? m.files : m.imageGeneration !== true,
     priceIn: numOrNull(m.priceIn),
     priceOut: numOrNull(m.priceOut),
     free: m.free === true,
+    logo: typeof m.logo === 'string' && MODEL_LOGOS[m.logo] ? m.logo : null,
   };
 }
 function extractContent(content) {
@@ -207,7 +329,7 @@ async function copyTextExact(text) {
   area.setSelectionRange(0, exact.length);
   const ok = document.execCommand('copy');
   area.remove();
-  if (!ok) throw new Error('Copie impossible dans ce navigateur.');
+  if (!ok) throw new Error('Copie impossible.');
 }
 
 let activeProvider = normalizeProviderId(localStorage.getItem(LS_PROVIDER));
@@ -219,11 +341,12 @@ function modelsFor(provider) { return modelsByProvider[provider] || []; }
 function defaultModelFor(provider) {
   const list = modelsFor(provider);
   const preferred = providerInfo(provider).defaultModel;
+  const firstChat = list.find((model) => model.imageGeneration !== true) || list[0];
   if (GUEST_MODE) {
     return list.some((model) => model.id === preferred)
-      ? preferred : (list.length ? list[0].id : '');
+      ? preferred : (firstChat ? firstChat.id : '');
   }
-  return preferred || (list.length ? list[0].id : '');
+  return preferred || (firstChat ? firstChat.id : '');
 }
 let conversations = loadConversations();
 let activeId = localStorage.getItem(LS_ACTIVE) || (conversations[0] && conversations[0].id) || null;
@@ -242,9 +365,18 @@ let guestHeartbeatTimer = null;
 let guestModelsLive = false;
 let guestEnabledKnown = true;
 let guestProfile = null;
+let guestAccessState = null;
 let guestEventSource = null;
 let guestEventRetryTimer = null;
 let guestEventRetryDelay = 1000;
+let imageModeMain = false;
+let imageModeSide = false;
+let projectModeMain = false;
+let projectModeSide = false;
+let attachedProjectFiles = [];
+let sideAttachedProjectFiles = [];
+const projectDownloads = new Map();
+const projectRequests = new Map();
 let lastGuestQuotaSignature = '';
 
 const ROBOT_SVG = '<svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6v7" stroke="#e5484d" stroke-width="4" stroke-linecap="round"/><circle cx="32" cy="6" r="4" fill="#e5484d"/><rect x="10" y="15" width="44" height="36" rx="14" fill="#e5484d"/><rect x="4" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><rect x="53" y="27" width="7" height="14" rx="3.5" fill="#c93a3f"/><circle cx="23" cy="31" r="4.2" fill="#2b0d0e"/><circle cx="41" cy="31" r="4.2" fill="#2b0d0e"/><path d="M24 42q8 6 16 0" stroke="#2b0d0e" stroke-width="3.4" fill="none" stroke-linecap="round"/></svg>';
@@ -304,6 +436,11 @@ function loadConversations() {
         if (publicId !== m.model) migrated = true;
         m.model = publicId;
       }
+      m.imageGenerating = false;
+      m.projectGenerating = false;
+      if (m.generatedImage && (typeof m.generatedImage !== 'string' ||
+          !/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(m.generatedImage) ||
+          m.generatedImage.length > 3500000)) delete m.generatedImage;
       if (m.role === 'notice') {
         const clean = migrateNotice(m.content || '');
         if (clean !== m.content) migrated = true;
@@ -348,8 +485,9 @@ function modelMeta(id, provider) {
   return modelsFor(prov).find((m) => m.id === publicId)
     || { id: publicId, label: publicId.slice('cartel/'.length),
       family: providerInfo(prov).label,
-      ctx: '', vision: null, reasoning: null, priceIn: null, priceOut: null,
-      free: false };
+      ctx: '', vision: null, reasoning: null, imageGeneration: null, imageSizes: [], files: true,
+      priceIn: null, priceOut: null,
+      free: false, logo: null };
 }
 function isFree(id, provider) { return modelMeta(id, provider).free === true; }
 
@@ -529,7 +667,7 @@ function renderWelcome() {
       <div class="cards">
         <div class="card"><b>Messages</b><span>Tes messages restants sont affichés à gauche et en haut.</span></div>
         <div class="card"><b>Modèles</b><span>Les modèles sont séparés en Standard, Pro et Max.</span></div>
-        <div class="card"><b>Discussion</b><span>Code copiable, images et chat latéral sont disponibles.</span></div>
+        <div class="card"><b>Discussion</b><span>Code copiable, images, projets ZIP et chat latéral sont disponibles.</span></div>
       </div>
     </div>` : '';
     return;
@@ -538,19 +676,14 @@ function renderWelcome() {
     <div class="hero">
       <div class="logo-big" aria-hidden="true"><svg width="52" height="52" viewBox="0 0 100 100"><path d="M82 18 L36 18 L16 50 L36 82 L82 82 L66 64 L42 64 L34 50 L42 36 L66 36 Z" fill="#e5484d"/></svg></div>
       <h1>Cartel AI</h1>
-      <p>Trois accès, un seul chat : <b>Cartel Standard</b>, <b>Cartel Pro</b> et
-      <b>Cartel Max</b> (105 modèles gratuits pendant la période de lancement,
-      jusqu’au 1er janvier 2027). Choisis l’accès
-      et le modèle dans la barre de saisie, change en cours de conversation, compare les réponses,
-      garde ton historique, et pose tes questions de contexte dans le chat latéral, avec son
-      propre accès et modèle.</p>
+      <p>Choisis Standard, Pro ou Max, puis un modèle. Pose ta question.</p>
       <div class="cards">
-        <div class="card"><b>1 · Ajoute tes clés API</b><span>${hasKey
-          ? 'Clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur. Tu peux discuter dès maintenant, et ajouter l’autre accès quand tu veux.'
-          : 'Une clé par accès, stockée uniquement dans ce navigateur. Commence par ' + providerInfo(prov).label + '.'}</span>
-          ${hasKey ? '' : '<br><button id="hero-key">Ajouter ma clé →</button>'}</div>
-        <div class="card"><b>2 · Accès et modèle</b><span>Les modèles des trois accès sont chargés en direct depuis ton compte avec ta clé, cherchables par nom et par famille.</span></div>
-        <div class="card"><b>3 · Discute</b><span>Streaming, raisonnement repliable quand le modèle le fournit, code copiable, images si le modèle les accepte, export Markdown.</span></div>
+        <div class="card"><b>1 · Réglages</b><span>${hasKey
+          ? providerInfo(prov).label + ' est prêt.'
+          : 'Ajoute tes accès dans Réglages.'}</span>
+          ${hasKey ? '' : '<br><button id="hero-key">Ouvrir les réglages →</button>'}</div>
+        <div class="card"><b>2 · Accès et modèle</b><span>Choisis Standard, Pro ou Max, puis un modèle.</span></div>
+        <div class="card"><b>3 · Discute</b><span>Pose ta question, joins une image, génère une image ou crée un projet ZIP complet.</span></div>
       </div>
     </div>` : '';
   const hk = $('#hero-key');
@@ -568,7 +701,9 @@ function reasoningHtml(reasoning, open) {
 }
 function metaBadges(m) {
   const out = [];
-  if (m.model) out.push('<span class="meta-badge"><span class="robot-mini">' + ROBOT_SVG + '</span>' + esc((m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model)) + '</span>');
+  if (m.model) out.push('<span class="meta-badge">' +
+    modelLogoHtml(modelMeta(m.model, m.provider), m.provider, 'in-badge') +
+    esc((m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model)) + '</span>');
   if (!GUEST_MODE && m.usage) out.push('<span class="meta-badge"><span class="meta-ico">' + ICO_TOKENS + '</span>' + fmtInt(m.usage.total) + ' tokens</span>');
   if (!GUEST_MODE && typeof m.cost === 'number') {
     const free = isFree(m.model, m.provider);
@@ -586,6 +721,58 @@ function contentWithReasoning(m, open) {
     reasoningHtml(m.reasoning, open) +
     '<div class="md">' + renderMarkdown(content.slice(splitAt + 2)) + '</div>';
 }
+
+function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' o';
+  if (n < 1024 * 1024) return (Math.round(n / 102.4) / 10).toString().replace('.', ',') + ' Ko';
+  return (Math.round(n / 1024 / 102.4) / 10).toString().replace('.', ',') + ' Mo';
+}
+function projectCardHtml(m, idx, side) {
+  if (m.projectGenerating) {
+    return '<div class="project-progress" role="status"><span class="typing" aria-label="Création du projet"><i></i><i></i><i></i></span><span>Création du projet ZIP…</span></div>';
+  }
+  if (!m.projectName || !Array.isArray(m.projectFiles)) return '';
+  const action = side ? 'data-side-mact' : 'data-mact';
+  const changes = m.projectChanges || {};
+  const changeParts = [];
+  const names = (list) => (Array.isArray(list) ? list : []).slice(0, 12).join(', ');
+  if (changes.added && changes.added.length) changeParts.push('Ajoutés : ' + names(changes.added));
+  if (changes.modified && changes.modified.length) changeParts.push('Modifiés : ' + names(changes.modified));
+  if (changes.removed && changes.removed.length) changeParts.push('Supprimés : ' + names(changes.removed));
+  if (changes.unchanged && changes.unchanged.length) {
+    changeParts.push(changes.unchanged.length + ' fichier' +
+      (changes.unchanged.length > 1 ? 's inchangés' : ' inchangé'));
+  }
+  const warnings = Array.isArray(m.projectWarnings) && m.projectWarnings.length
+    ? '<div class="project-warnings">' + m.projectWarnings.map(esc).join('<br>') + '</div>' : '';
+  const files = m.projectFiles.map((file) =>
+    '<details class="project-file-row"><summary><span>' + esc(file.path) + '</span>' +
+    '<small>' + esc(fmtBytes(file.size)) + '</small></summary>' +
+    '<pre>' + esc(file.preview || '') + '</pre></details>').join('');
+  return '<section class="project-card" aria-label="Projet ZIP">' +
+    '<div class="project-card-head"><span class="project-file-ico" aria-hidden="true">' +
+    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 10v6M9.5 13.5 12 16l2.5-2.5"/></svg></span>' +
+    '<div><h3>' + esc(m.projectFileName || (m.projectName + '.zip')) + '</h3>' +
+    '<p>' + esc(m.content || 'Projet prêt.') + '</p></div></div>' +
+    '<div class="project-meta"><span>' + m.projectFiles.length + ' fichier' +
+    (m.projectFiles.length > 1 ? 's' : '') + '</span><span>' +
+    esc(fmtBytes(m.projectZipSize)) + '</span></div>' +
+    warnings +
+    (changeParts.length ? '<div class="project-changes">' + changeParts.map(esc).join('<br>') + '</div>' : '') +
+    '<div class="project-actions">' +
+    '<button class="primary" ' + action + '="download-project" data-idx="' + idx + '">Télécharger le ZIP</button>' +
+    '<button ' + action + '="regen-project" data-idx="' + idx + '">Régénérer</button></div>' +
+    '<details class="project-files"><summary>Voir les fichiers</summary>' +
+    '<div class="project-file-list">' + files + '</div></details></section>';
+}
+function userProjectFilesHtml(m) {
+  if (!Array.isArray(m.projectInputFiles) || !m.projectInputFiles.length) return '';
+  return '<div class="user-project-files">Fichiers joints : ' +
+    esc(m.projectInputFiles.slice(0, 12).join(', ')) +
+    (m.projectInputFiles.length > 12
+      ? ' et ' + (m.projectInputFiles.length - 12) + ' autres' : '') + '</div>';
+}
 function msgHtml(m, idx) {
   if (m.role === 'notice') {
     return '<div class="notice" role="status"><span class="swap" aria-hidden="true">' + ICO_SWAP + '</span><span>' + esc(migrateNotice(m.content)) + '</span></div>';
@@ -594,14 +781,22 @@ function msgHtml(m, idx) {
     const img = m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe">' : '';
     return '<article class="msg user">' +
       '<div class="body"><div class="bubble">' + img + '<div>' +
-      esc(m.content || '').replace(/\n/g, '<br>') + '</div></div>' +
+      esc(m.content || '').replace(/\n/g, '<br>') + userProjectFilesHtml(m) + '</div></div>' +
       '<div class="msg-actions">' +
       '<button data-mact="copy" data-idx="' + idx + '" title="Copier" aria-label="Copier">' + ICO_COPY + '</button>' +
       '<button data-mact="edit" data-idx="' + idx + '" title="Modifier et renvoyer" aria-label="Modifier et renvoyer">' + ICO_EDIT + '</button>' +
       '</div></div></article>';
   }
+  const project = projectCardHtml(m, idx, false);
+  const generated = project || (m.imageGenerating
+    ? '<div class="image-progress" role="status"><span class="typing" aria-label="Génération de l’image"><i></i><i></i><i></i></span><span>Génération de l’image…</span></div>'
+    : (m.generatedImage
+      ? '<img class="generated-image" src="' + m.generatedImage + '" alt="Image générée">' +
+        '<div class="image-actions"><button data-mact="download-image" data-idx="' + idx + '">Télécharger</button>' +
+        '<button data-mact="regen-image" data-idx="' + idx + '">Régénérer</button></div>'
+      : ''));
   return '<article class="msg assistant"><span class="robot" aria-hidden="true">' + ROBOT_SVG + '</span>' +
-    '<div class="body">' + contentWithReasoning(m) +
+    '<div class="body">' + generated + (m.generatedImage || m.imageGenerating || m.projectName || m.projectGenerating ? '' : contentWithReasoning(m)) +
     '<div class="msg-meta">' + metaBadges(m) + '</div>' +
     '<div class="msg-actions">' +
     '<button data-mact="copy" data-idx="' + idx + '" title="Copier" aria-label="Copier">' + ICO_COPY + '</button>' +
@@ -625,12 +820,22 @@ function bindMessageActions() {
     btn.addEventListener('click', () => {
       const conv = activeConv(); if (!conv || streaming) return;
       const idx = Number(btn.dataset.idx); const m = conv.messages[idx]; if (!m) return;
-      if (btn.dataset.mact === 'copy' || btn.dataset.mact === 'share') {
+      if (btn.dataset.mact === 'download-project') {
+        downloadProject(m);
+      } else if (btn.dataset.mact === 'regen-project' ||
+          (btn.dataset.mact === 'regen' && (m.projectName || m.projectPrompt))) {
+        regenerateMainProject(idx);
+      } else if (btn.dataset.mact === 'download-image') {
+        downloadGeneratedImage(m);
+      } else if (btn.dataset.mact === 'regen-image' ||
+          (btn.dataset.mact === 'regen' && (m.generatedImage || m.imagePrompt))) {
+        regenerateMainImage(idx);
+      } else if (btn.dataset.mact === 'copy' || btn.dataset.mact === 'share') {
         const done = () => { btn.classList.add('active'); setTimeout(() => btn.classList.remove('active'), 1400); };
         if (btn.dataset.mact === 'share' && navigator.share) {
           navigator.share({ title: 'Cartel AI', text: m.content || '' }).catch(() => {});
         } else {
-          copyTextExact(m.content || '').then(done).catch(() => showError('Copie impossible dans ce navigateur.'));
+          copyTextExact(m.content || m.imagePrompt || '').then(done).catch(() => showError('Copie impossible.'));
         }
       } else if (btn.dataset.mact === 'like' || btn.dataset.mact === 'dislike') {
         m.feedback = m.feedback === btn.dataset.mact ? null : btn.dataset.mact;
@@ -641,8 +846,13 @@ function bindMessageActions() {
         const t = prompt('Modifier ton message puis renvoyer :', m.content || '');
         if (t == null || !t.trim()) return;
         conv.messages = conv.messages.slice(0, idx);
-        conv.messages.push({ role: 'user', content: t.trim(), image: m.image || null });
-        saveConversations(); renderMessages(); generate();
+        conv.messages.push({ role: 'user', content: t.trim(), image: m.image || null,
+          imagePrompt: m.imagePrompt === true,
+          projectPrompt: m.projectPrompt === true,
+          projectInputFiles: m.projectInputFiles || [] });
+        saveConversations(); renderMessages();
+        if (m.projectPrompt) generateProjectMain(t.trim(), attachedProjectFiles);
+        else if (m.imagePrompt) generateImageMain(t.trim()); else generate();
       }
     });
   });
@@ -657,13 +867,16 @@ function renderModelButton() {
   const id = conv ? conv.model : defaultModelFor(prov);
   const provSel = $('#provider-select');
   if (provSel) provSel.value = prov;
+  const mainLogo = $('#model-btn-logo');
+  if (mainLogo) mainLogo.innerHTML = id
+    ? modelLogoHtml(modelMeta(id, prov), prov, 'in-composer') : '';
   $('#model-btn-name').textContent = id
     ? (window.innerWidth <= 640 ? shortModel(id) : displayModelId(id)) : 'Choisir un modèle';
   $('#model-btn').title = GUEST_MODE
     ? (id ? 'Modèle ' + providerInfo(prov).label + ' : ' + displayModelId(id) : 'Choisir un modèle ' + providerInfo(prov).label)
     : (id
       ? 'Choisir le modèle ' + providerInfo(prov).label + ' — actuel : ' + displayModelId(id)
-      : 'Choisir le modèle ' + providerInfo(prov).label + ' — ajoute ta clé pour charger la liste');
+      : 'Choisir le modèle ' + providerInfo(prov).label);
   const badge = $('#model-btn-badge');
   const meta = modelMeta(id, prov);
   const dot = document.querySelector('#model-btn .dot-sep');
@@ -683,6 +896,9 @@ function renderModelButton() {
     const side = ensureSide(conv);
     const sideProvSel = $('#side-provider-select');
     if (sideProvSel) sideProvSel.value = side.provider;
+    const sideLogo = $('#side-model-logo');
+    if (sideLogo) sideLogo.innerHTML = side.model
+      ? modelLogoHtml(modelMeta(side.model, side.provider), side.provider, 'in-composer') : '';
     $('#side-model-name').textContent = side.model ? shortModel(side.model) : 'Choisir un modèle';
     $('#side-model-btn').title = GUEST_MODE
       ? (side.model ? 'Modèle ' + providerInfo(side.provider).label + ' du chat latéral : ' + displayModelId(side.model)
@@ -692,6 +908,7 @@ function renderModelButton() {
         : 'Modèle du chat latéral — à choisir');
     $('#side-effort').value = side.effort || 'ultra';
   }
+  renderImageMode();
 }
 
 function renderSession() {
@@ -724,6 +941,9 @@ function applyGuestUi() {
 }
 function applyGuestPayload(data) {
   if (!data || typeof data !== 'object') return;
+  if (data.accesses && typeof data.accesses === 'object') {
+    guestAccessState = data.accesses;
+  }
   if (Array.isArray(data.models)) {
     guestAuthorizedModels = data.models;
     // Correction v15.2 : les modèles autorisés reçus en direct (login,
@@ -732,8 +952,8 @@ function applyGuestPayload(data) {
     // Avant, ils étaient seulement stockés et l'affichage dépendait de
     // la liste amont, qui pouvait faire disparaître Standard.
     const signature = data.models
-      .map((m) => (m && m.access ? m.access : '') + ':' + (m && m.id ? m.id : ''))
-      .join('|');
+      .map((m) => (m && m.access ? m.access : '') + ':' + (m && m.id ? m.id : '') + ':' + (m && m.imageGeneration === true ? 'image' : ''))
+      .join('|') + '|' + JSON.stringify(guestAccessState || {});
     if (signature !== lastGuestModelsSignature) {
       lastGuestModelsSignature = signature;
       for (const access of ['standard', 'pro', 'max']) {
@@ -751,6 +971,11 @@ function applyGuestPayload(data) {
       if (modal && !modal.hidden) renderModelList();
       renderMessages();
     }
+  }
+  if (!Array.isArray(data.models) && data.accesses) {
+    renderAccessOptions();
+    const modal = $('#model-modal');
+    if (modal && !modal.hidden) renderModelList();
   }
   if (data.guest) renderGuestQuota(data.guest);
   if (data.available === false && data.authenticated && guestEnabledKnown) {
@@ -811,11 +1036,26 @@ function renderGuestQuota(profile) {
   if (text) text.textContent = fmtInt(used) + ' utilisés · ' +
     fmtInt(remaining) + ' restants';
 }
+function guestProAuthorized() {
+  return Boolean(GUEST_MODE && guestAccessState && guestAccessState.pro &&
+    guestAccessState.pro.authorized === true);
+}
+function guestProUnavailableMessage() {
+  return guestAccessState && guestAccessState.pro &&
+    guestAccessState.pro.message
+    ? guestAccessState.pro.message
+    : 'Cartel Pro est temporairement indisponible. Réessaie dans un moment.';
+}
 function guestAccessAvailable(access) {
-  return !GUEST_MODE || modelsFor(access).length > 0;
+  if (!GUEST_MODE) return true;
+  // Personne autorisée Pro : l'onglet reste toujours visible, prêt ou
+  // indisponible temporairement, jamais disparu en silence.
+  if (access === 'pro' && guestProAuthorized()) return true;
+  return modelsFor(access).length > 0;
 }
 function firstGuestAccess() {
-  return ['standard', 'pro', 'max'].find((access) => modelsFor(access).length) || 'standard';
+  return ['standard', 'pro', 'max'].find((access) => modelsFor(access).length) ||
+    (guestProAuthorized() ? 'pro' : 'standard');
 }
 function renderAccessOptions() {
   for (const select of [$('#provider-select'), $('#side-provider-select')]) {
@@ -856,7 +1096,7 @@ async function guestJson(path, options) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data && data.error && data.error.message
-      ? data.error.message : 'Erreur du serveur (' + res.status + ').');
+      ? data.error.message : 'Une erreur est survenue. Réessaie.');
     err.status = res.status;
     throw err;
   }
@@ -869,15 +1109,17 @@ function ensureGuestModelSelection() {
     for (const model of modelsFor(access)) available.push({ access, id: model.id });
   }
   if (!available.length) return;
+  const fallback = available.find((item) =>
+    modelMeta(item.id, item.access).imageGeneration !== true) || available[0];
   for (const conv of conversations) {
     if (!available.some((item) => item.access === providerOf(conv) && item.id === conv.model)) {
-      conv.provider = available[0].access;
-      conv.model = available[0].id;
+      conv.provider = fallback.access;
+      conv.model = fallback.id;
     }
     const side = ensureSide(conv);
     if (!available.some((item) => item.access === side.provider && item.id === side.model)) {
-      side.provider = available[0].access;
-      side.model = available[0].id;
+      side.provider = fallback.access;
+      side.model = fallback.id;
     }
   }
   const conv = activeConv();
@@ -913,11 +1155,14 @@ async function fetchGuestModels() {
     liveByProvider[access] = true;
     errorByProvider[access] = '';
   }
+  if (data.accessState && typeof data.accessState === 'object') {
+    guestAccessState = data.accessState;
+  }
   if (Array.isArray(data.data)) {
     guestAuthorizedModels = data.data;
     lastGuestModelsSignature = data.data
-      .map((m) => (m && m.access ? m.access : '') + ':' + (m && m.id ? m.id : ''))
-      .join('|');
+      .map((m) => (m && m.access ? m.access : '') + ':' + (m && m.id ? m.id : '') + ':' + (m && m.imageGeneration === true ? 'image' : ''))
+      .join('|') + '|' + JSON.stringify(guestAccessState || {});
   }
   guestModelsLive = true;
   ensureGuestModelSelection();
@@ -1047,23 +1292,27 @@ async function fetchModels(provider) {
     .filter((m) => m && !seen.has(m.id) && seen.add(m.id));
   if (!list.length) {
     liveByProvider[prov] = false;
-    errorByProvider[prov] = 'Aucun modèle retourné pour cette clé ' + info.label + '.';
+    errorByProvider[prov] = 'Aucun modèle ' + info.label + ' pour le moment.';
     throw new Error(errorByProvider[prov]);
   }
   modelsByProvider[prov] = list;
   liveByProvider[prov] = !(data && data.source === 'fallback');
   errorByProvider[prov] = '';
   const conv = activeConv();
-  if (conv && providerOf(conv) === prov && !conv.model) conv.model = list[0].id;
+  const firstChat = list.find((model) => model.imageGeneration !== true) || list[0];
+  if (conv && providerOf(conv) === prov && !conv.model) conv.model = firstChat.id;
   if (conv) {
     const side = ensureSide(conv);
-    if (side.provider === prov && !side.model) side.model = list[0].id;
+    if (side.provider === prov && !side.model) side.model = firstChat.id;
   }
   return true;
 }
 
 function renderModelList() {
-  if (GUEST_MODE && !modelsFor(modalProvider).length) modalProvider = firstGuestAccess();
+  if (GUEST_MODE && !modelsFor(modalProvider).length &&
+      !(modalProvider === 'pro' && guestProAuthorized())) {
+    modalProvider = firstGuestAccess();
+  }
   const prov = modalProvider;
   const info = providerInfo(prov);
   const list0 = modelsFor(prov);
@@ -1077,16 +1326,11 @@ function renderModelList() {
     tab.classList.toggle('active', tab.dataset.providerTab === prov);
   });
   renderAccessOptions();
-  $('#model-source').textContent = GUEST_MODE
-    ? (list0.length ? list0.length + ' modèle' + (list0.length > 1 ? 's' : '') + ' ' + info.label + '.'
-      : 'Aucun modèle ' + info.label + ' pour le moment.')
-    : (liveByProvider[prov]
-    ? list0.length + ' modèles ' + info.label + ' chargés en direct avec ta clé.'
-    : (errorByProvider[prov]
-      ? errorByProvider[prov]
-      : (getKey(prov)
-          ? 'Modèles ' + info.label + ' pas encore chargés en direct. Clique « Actualiser » pour les charger avec ta clé.'
-          : 'Ajoute ta clé ' + info.label + ' puis « Actualiser » : la liste vient de ton compte.')));
+  $('#model-source').textContent = list0.length
+    ? list0.length + ' modèle' + (list0.length > 1 ? 's' : '')
+    : (GUEST_MODE && prov === 'pro' && guestProAuthorized()
+      ? guestProUnavailableMessage()
+      : 'Aucun modèle pour le moment.');
   const sel = $('#family-filter');
   sel.hidden = GUEST_MODE;
   sel.disabled = GUEST_MODE;
@@ -1101,7 +1345,9 @@ function renderModelList() {
   }
   const avail = { free: list0.some((m) => m.free),
     vision: list0.some((m) => m.vision === true),
-    reasoning: list0.some((m) => m.reasoning === true) };
+    reasoning: list0.some((m) => m.reasoning === true),
+    image: list0.some((m) => m.imageGeneration === true),
+    files: list0.some((m) => m.files === true) };
   document.querySelectorAll('[data-filter]').forEach((chip) => {
     const f = chip.dataset.filter;
     chip.style.display = (f === 'all' || avail[f]) ? '' : 'none';
@@ -1120,6 +1366,8 @@ function renderModelList() {
     if (modelFilter === 'free' && !m.free) return false;
     if (modelFilter === 'vision' && m.vision !== true) return false;
     if (modelFilter === 'reasoning' && m.reasoning !== true) return false;
+    if (modelFilter === 'image' && m.imageGeneration !== true) return false;
+    if (modelFilter === 'files' && m.files !== true) return false;
     return true;
   }).sort((a, b) => {
     // Recherche : correspondance exacte d'abord, puis préfixe, puis
@@ -1139,25 +1387,33 @@ function renderModelList() {
     : '<p class="muted">' + (list0.length
       ? 'Aucun modèle ne correspond aux filtres.'
       : (GUEST_MODE
-        ? 'Aucun modèle pour le moment.'
-        : 'Aucun modèle chargé. Ajoute ta clé ' + info.label + ', puis clique « Actualiser ».')) + '</p>';
+        ? (prov === 'pro' && guestProAuthorized()
+          ? guestProUnavailableMessage()
+          : 'Aucun modèle pour le moment.')
+        : 'Aucun modèle pour le moment.')) + '</p>';
   for (const m of items) {
     const btn = document.createElement('button');
     btn.className = 'model-item' + (m.id === current ? ' selected' : '');
     const tags = [
       GUEST_MODE ? '' : m.family, m.ctx ? 'contexte ' + m.ctx : '',
-      m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '']
+      m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '',
+      m.imageGeneration === true ? 'génération d’image' : '',
+      m.files === true ? 'fichiers ZIP' : '']
       .filter(Boolean).join(' · ');
-    const price = GUEST_MODE
+    const imageBadge = (m.imageGeneration === true
+      ? '<span class="badge image">Image</span> ' : '') +
+      (m.files === true ? '<span class="badge files">Fichiers</span> ' : '');
+    const price = imageBadge + (GUEST_MODE
       ? (m.free ? '<span class="badge free">gratuit</span>' : '')
       : (m.free
       ? '<span class="badge free">gratuit</span>'
       : (m.priceIn != null && m.priceOut != null
         ? '<span>' + m.priceIn + ' $ / ' + m.priceOut + ' $</span><br><span>par 1 M tokens</span>'
-        : (m.priceIn != null ? '<span>' + m.priceIn + ' $ / 1 M entrée</span>' : '')));
-    btn.innerHTML = '<span class="info"><span class="id">' + esc(displayModelId(m.id)) + '</span>' +
+        : (m.priceIn != null ? '<span>' + m.priceIn + ' $ / 1 M entrée</span>' : ''))));
+    btn.innerHTML = modelLogoHtml(m, prov, 'in-list') +
+      '<span class="info"><span class="id">' + esc(displayModelId(m.id)) + '</span>' +
       '<span class="sub" style="display:block">' + esc(tags) +
-      (!GUEST_MODE && !m.free && m.priceIn != null ? ' · solde requis' : '') + '</span></span>' +
+      '</span></span>' +
       '<span class="price">' + price + '</span>';
     btn.addEventListener('click', () => {
       const c = ensureConv();
@@ -1177,10 +1433,7 @@ function renderModelList() {
         activeProvider = itemProv; localStorage.setItem(LS_PROVIDER, itemProv);
       }
       c.updatedAt = Date.now();
-      saveConversations(); renderModelButton(); renderMessages(); renderModelList(); renderConvList();
-      if (!GUEST_MODE && !m.free && m.priceIn != null)
-        showError('Modèle payant sélectionné : ' + displayModelId(m.id) + '. Il demande un solde sur ton compte ' + info.label + '.');
-      closeModal('#model-modal');
+      saveConversations(); renderModelButton(); renderMessages(); renderModelList(); renderConvList();      closeModal('#model-modal');
     });
     $('#model-list').appendChild(btn);
   }
@@ -1197,12 +1450,9 @@ function renderKeyStatus() {
     const { input, status } = keyEls(prov);
     if (!input || !status) continue;
     const has = !!getKey(prov);
-    status.textContent = has
-      ? 'Une clé ' + providerInfo(prov).label + ' est enregistrée dans ce navigateur (masquée). Colle-en une nouvelle pour la remplacer.'
-      : 'Aucune clé ' + providerInfo(prov).label + ' enregistrée dans ce navigateur pour le moment.';
+    status.textContent = has ? 'Enregistrée ✓' : '';
     input.value = '';
-    input.placeholder = has ? '•••••••••••• (clé déjà enregistrée)'
-      : 'Colle ta clé ici';
+    input.placeholder = has ? '••••••••••••' : 'Colle ta clé ici';
   }
 }
 async function testKey(key, provider) {
@@ -1231,8 +1481,7 @@ function errorMessage(status, bodyText, provider) {
     detail = (j.error && (j.error.message || j.error)) || j.message || '';
     if (typeof detail !== 'string') detail = '';
   } catch { detail = ''; }
-  // Le serveur ne renvoie que des erreurs neutres en français : on les
-  // affiche telles quelles, sans aucun détail d'origine.
+  // Erreurs simples en français.
   if (detail) return detail.slice(0, 320);
   if (GUEST_MODE) {
     if (status === 401) return 'Ta session invité a expiré ou a été révoquée. Entre à nouveau le code d’accès.';
@@ -1241,16 +1490,16 @@ function errorMessage(status, bodyText, provider) {
     if (status >= 500) return 'Service de discussion indisponible pour le moment. Réessaie dans un moment.';
     return 'La demande a été refusée (' + status + '). Vérifie le modèle choisi puis réessaie.';
   }
-  if (status === 400) return 'Requête invalide pour ' + info.label + ' (400) : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.';
-  if (status === 401) return 'Clé API ' + info.label + ' invalide ou inconnue (401). Ouvre « Clé API & réglages », vérifie ta clé puis réessaie.';
-  if (status === 402) return 'Solde ou crédit insuffisant (402) pour cette demande ' + info.label + '. Vérifie ton compte ou change de modèle.';
-  if (status === 403) return 'Modèle non activé pour cette clé ' + info.label + ' (403). Choisis un modèle dans la liste de ton compte, puis réessaie.';
-  if (status === 404) return 'Modèle introuvable pour ' + info.label + ' (404). Recharge la liste des modèles puis réessaie.';
-  if (status === 413) return 'Requête trop volumineuse pour ' + info.label + ' (413, limite 2 Mo). Raccourcis la conversation ou l’image puis réessaie.';
-  if (status === 429) return 'Limite atteinte pour ' + info.label + ' (429). Attends un peu puis réessaie, ou change de modèle.';
-  if (status === 504) return 'Délai dépassé côté service ' + info.label + ' (504). Réessaie, ou choisis un modèle plus rapide.';
-  if (status >= 500) return 'Service ' + info.label + ' indisponible (' + status + '). Réessaie dans un moment ou change de modèle.';
-  return 'Erreur du service ' + info.label + ' (' + status + ').';
+  if (status === 400) return info.label + ' : demande refusée. Choisis un autre modèle.';
+  if (status === 401) return info.label + ' : accès refusé. Vérifie les réglages.';
+  if (status === 402) return info.label + ' : crédit insuffisant. Choisis un autre modèle.';
+  if (status === 403) return info.label + ' : modèle indisponible. Choisis un autre modèle.';
+  if (status === 404) return info.label + ' : modèle introuvable. Choisis un autre modèle.';
+  if (status === 413) return 'Message trop volumineux. Raccourcis la conversation ou l’image.';
+  if (status === 429) return info.label + ' : limite atteinte. Réessaie dans un moment.';
+  if (status === 504) return info.label + ' : délai dépassé. Réessaie.';
+  if (status >= 500) return info.label + ' est temporairement indisponible.';
+  return info.label + ' : une erreur est survenue. Réessaie.';
 }
 
 function buildPayload(conv) {
@@ -1262,7 +1511,8 @@ function buildPayload(conv) {
         { type: 'text', text: m.content || 'Décris cette image.' },
         { type: 'image_url', image_url: { url: m.image } },
       ] });
-    } else if (m.content && (m.role === 'user' || m.role === 'assistant')) {
+    } else if (m.content && !m.generatedImage &&
+        (m.role === 'user' || m.role === 'assistant')) {
       messages.push({ role: m.role, content: m.content });
     }
   }
@@ -1286,14 +1536,14 @@ async function generate() {
   const info = providerInfo(prov);
   const key = getKey(prov);
   if (!GUEST_MODE && !key) {
-    showError('Ajoute d’abord ta clé API ' + info.label + ' : carte « Clé API » en bas à gauche.');
+    showError(info.label + ' : ajoute ta clé dans Réglages.');
     openModal('#settings-modal'); renderKeyStatus();
     return;
   }
   if (!conv.model) {
     showError(GUEST_MODE
       ? 'Choisis d’abord un modèle autorisé dans le sélecteur.'
-      : 'Choisis d’abord un modèle ' + info.label + ' : la liste se charge depuis ton compte avec ta clé.');
+      : 'Choisis d’abord un modèle ' + info.label + '.');
     modalProvider = prov; modelTarget = 'main';
     openModal('#model-modal'); renderModelList();
     return;
@@ -1420,6 +1670,38 @@ function sendMessage() {
   const text = input.value.trim();
   if (!text && !attachedImage) return;
   const conv = ensureConv();
+  if (projectModeMain) {
+    const prompt = text || (attachedProjectFiles.length ? 'Modifie ce projet.' : '');
+    if (!prompt) { showError('Décris le projet à créer ou joins des fichiers.'); return; }
+    if (attachedImage) {
+      showError('Retire l’image jointe : le projet part de ta description et de tes fichiers.');
+      return;
+    }
+    const files = attachedProjectFiles.slice();
+    conv.messages.push({ role: 'user', content: prompt, image: null,
+      projectPrompt: true, projectInputFiles: files.map((file) => file.path) });
+    if (conv.title === 'Nouvelle conversation') conv.title = prompt.slice(0, 60);
+    conv.updatedAt = Date.now();
+    input.value = ''; autoGrow(input);
+    clearProjectAttachment(false);
+    saveConversations(); renderAll();
+    generateProjectMain(prompt, files);
+    return;
+  }
+  if (imageModeMain) {
+    if (!text) { showError('Décris l’image à générer.'); return; }
+    if (attachedImage) {
+      showError('Retire l’image jointe : la génération part de ta description.');
+      return;
+    }
+    conv.messages.push({ role: 'user', content: text, image: null, imagePrompt: true });
+    if (conv.title === 'Nouvelle conversation') conv.title = text.slice(0, 60);
+    conv.updatedAt = Date.now();
+    input.value = ''; autoGrow(input);
+    saveConversations(); renderAll();
+    generateImageMain(text);
+    return;
+  }
   const meta = modelMeta(conv.model, providerOf(conv));
   if (attachedImage && meta.vision === false) {
     showError('Le modèle ' + displayModelId(conv.model) + ' ne semble pas accepter les images. Choisis un modèle « vision » dans le sélecteur.');
@@ -1440,6 +1722,7 @@ function clearAttachment() {
   $('#attach-preview').hidden = true;
   $('#attach-preview').innerHTML = '';
   $('#file-input').value = '';
+  renderProjectAttachment(false);
 }
 
 /* ---------------- Export ---------------- */
@@ -1451,6 +1734,11 @@ function exportConversation(convArg) {
     if (m.role === 'notice') { md += '\n_' + migrateNotice(m.content) + '_\n'; continue; }
     md += '\n## ' + (m.role === 'user' ? 'Toi' : 'Cartel AI' + (m.model ? ' · ' + (!GUEST_MODE && m.provider ? providerInfo(m.provider).label + ' · ' : '') + displayModelId(m.model) : '')) + '\n\n';
     if (m.image) md += '_(image jointe)_\n\n';
+    if (m.projectName) md += '_(projet ZIP : ' +
+      (m.projectFileName || m.projectName + '.zip') + ', ' +
+      (Array.isArray(m.projectFiles) ? m.projectFiles.length : 0) + ' fichiers)_\n\n';
+    if (m.generatedImage) md += '_(image générée' +
+      (m.imagePrompt ? ' : ' + m.imagePrompt : '') + ')_\n\n';
     if (m.reasoning) md += '<details><summary>Raisonnement</summary>\n\n' + m.reasoning + '\n\n</details>\n\n';
     md += (m.content || '') + '\n';
     if (m.usage) md += '\n_' + fmtInt(m.usage.total) + ' tokens' +
@@ -1480,9 +1768,29 @@ function renderSide() {
   box.innerHTML = side.messages.map((m) => m.role === 'user'
     ? '<div class="side-msg user">' +
       (m.image ? '<img class="attached" src="' + m.image + '" alt="Image jointe" style="max-width:220px;max-height:180px;border-radius:11px;display:block;margin-bottom:7px">' : '') +
-      esc(m.content || '').replace(/\n/g, '<br>') + '</div>'
-    : '<div class="side-msg assistant">' + contentWithReasoning(m) +
+      esc(m.content || '').replace(/\n/g, '<br>') + userProjectFilesHtml(m) + '</div>'
+    : '<div class="side-msg assistant">' +
+      (projectCardHtml(m, side.messages.indexOf(m), true) || (m.imageGenerating
+        ? '<div class="image-progress" role="status"><span class="typing"><i></i><i></i><i></i></span><span>Génération de l’image…</span></div>'
+        : (m.generatedImage
+          ? '<img class="generated-image" src="' + m.generatedImage + '" alt="Image générée">' +
+            '<div class="image-actions"><button data-side-mact="download-image" data-idx="' +
+            side.messages.indexOf(m) + '">Télécharger</button>' +
+            '<button data-side-mact="regen-image" data-idx="' +
+            side.messages.indexOf(m) + '">Régénérer</button></div>'
+          : contentWithReasoning(m)))) +
       '<div class="side-meta">' + metaBadges(m) + '</div></div>').join('');
+  document.querySelectorAll('[data-side-mact]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const c = activeConv(); if (!c || sideStreaming) return;
+      const idx = Number(btn.dataset.idx);
+      const message = ensureSide(c).messages[idx]; if (!message) return;
+      if (btn.dataset.sideMact === 'download-project') downloadProject(message);
+      else if (btn.dataset.sideMact === 'regen-project') regenerateSideProject(idx);
+      else if (btn.dataset.sideMact === 'download-image') downloadGeneratedImage(message);
+      else if (btn.dataset.sideMact === 'regen-image') regenerateSideImage(idx);
+    });
+  });
   requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
 }
 function showSideError(text, retryFn) {
@@ -1498,7 +1806,9 @@ function sideContextMessages(conv) {
   const main = conv.messages.filter((m) => m.role === 'user' || m.role === 'assistant')
     .slice(-24)
     .map((m) => (m.role === 'user' ? 'Utilisateur : ' : 'Assistant' +
-      (m.model ? ' (' + displayModelId(m.model) + ')' : '') + ' : ') + String(m.content || '').slice(0, 4000))
+      (m.model ? ' (' + displayModelId(m.model) + ')' : '') + ' : ') +
+      String(m.generatedImage ? '[image générée : ' + (m.imagePrompt || '') + ']'
+        : (m.content || '')).slice(0, 4000))
     .join('\n\n');
   const system = 'Tu es le chat latéral de Cartel AI. Réponds en français aux questions sur la ' +
     'conversation principale ci-dessous et son contexte. Sois précis et concis. Si la réponse ' +
@@ -1511,7 +1821,8 @@ function sideContextMessages(conv) {
         { type: 'text', text: m.content || 'Décris cette image.' },
         { type: 'image_url', image_url: { url: m.image } },
       ] });
-    } else if (m.content && (m.role === 'user' || m.role === 'assistant')) {
+    } else if (m.content && !m.generatedImage &&
+        (m.role === 'user' || m.role === 'assistant')) {
       msgs.push({ role: m.role, content: m.content });
     }
   }
@@ -1525,7 +1836,7 @@ async function generateSide() {
   const info = providerInfo(prov);
   const key = getKey(prov);
   if (!GUEST_MODE && !key) {
-    showSideError('Ajoute d’abord ta clé API ' + info.label + ' : carte « Clé API » en bas à gauche.');
+    showSideError(info.label + ' : ajoute ta clé dans Réglages.');
     openModal('#settings-modal'); renderKeyStatus();
     return;
   }
@@ -1649,6 +1960,34 @@ function sendSideMessage() {
   const text = input.value.trim();
   if (!text && !sideAttachedImage) return;
   const conv = ensureConv();
+  if (projectModeSide) {
+    const prompt = text || (sideAttachedProjectFiles.length ? 'Modifie ce projet.' : '');
+    if (!prompt) { showSideError('Décris le projet à créer ou joins des fichiers.'); return; }
+    if (sideAttachedImage) {
+      showSideError('Retire l’image jointe : le projet part de ta description et de tes fichiers.');
+      return;
+    }
+    const files = sideAttachedProjectFiles.slice();
+    ensureSide(conv).messages.push({ role: 'user', content: prompt, image: null,
+      projectPrompt: true, projectInputFiles: files.map((file) => file.path) });
+    input.value = ''; autoGrow(input);
+    clearProjectAttachment(true);
+    saveConversations(); renderSide();
+    generateProjectSide(prompt, files);
+    return;
+  }
+  if (imageModeSide) {
+    if (!text) { showSideError('Décris l’image à générer.'); return; }
+    if (sideAttachedImage) {
+      showSideError('Retire l’image jointe : la génération part de ta description.');
+      return;
+    }
+    ensureSide(conv).messages.push({ role: 'user', content: text, image: null, imagePrompt: true });
+    input.value = ''; autoGrow(input);
+    saveConversations(); renderSide();
+    generateImageSide(text);
+    return;
+  }
   const meta = modelMeta(ensureSide(conv).model, sideProviderOf(conv));
   if (sideAttachedImage && meta.vision === false) {
     showSideError('Le modèle latéral ' + displayModelId(ensureSide(conv).model) + ' ne semble pas accepter les images. Choisis un modèle « vision ».');
@@ -1663,10 +2002,716 @@ function sendSideMessage() {
   generateSide();
 }
 
+
+/* ---------------- Génération d'image v17 ---------------- */
+function fillImageSizes(select, meta) {
+  if (!select) return;
+  const sizes = meta && Array.isArray(meta.imageSizes) ? meta.imageSizes : [];
+  const keep = select.value;
+  select.innerHTML = '<option value="">Auto</option>' + sizes.map((size) =>
+    '<option value="' + esc(size) + '">' + esc(size) + '</option>').join('');
+  select.value = sizes.includes(keep) ? keep : '';
+}
+function renderImageMode() {
+  const conv = activeConv();
+  const mainMeta = conv ? modelMeta(conv.model, providerOf(conv)) : null;
+  const side = conv ? ensureSide(conv) : null;
+  const sideMeta = side ? modelMeta(side.model, side.provider) : null;
+  const mainBtn = $('#btn-image-mode');
+  const sideBtn = $('#side-btn-image-mode');
+  if (mainBtn) {
+    mainBtn.classList.toggle('active', imageModeMain);
+    mainBtn.setAttribute('aria-pressed', imageModeMain ? 'true' : 'false');
+    mainBtn.title = imageModeMain
+      ? (mainMeta && mainMeta.imageGeneration === true
+        ? 'Mode image actif : décris l’image puis envoie'
+        : 'Mode image actif : choisis un modèle avec le badge Image')
+      : 'Générer une image';
+  }
+  if (sideBtn) {
+    sideBtn.classList.toggle('active', imageModeSide);
+    sideBtn.setAttribute('aria-pressed', imageModeSide ? 'true' : 'false');
+    sideBtn.title = imageModeSide
+      ? (sideMeta && sideMeta.imageGeneration === true
+        ? 'Mode image actif : décris l’image puis envoie'
+        : 'Mode image actif : choisis un modèle avec le badge Image')
+      : 'Générer une image';
+  }
+  const mainComposer = $('#composer');
+  const sideComposer = $('#side-composer');
+  if (mainComposer) mainComposer.classList.toggle('image-mode-active', imageModeMain);
+  if (sideComposer) sideComposer.classList.toggle('image-mode-active', imageModeSide);
+  const mainWrap = $('#image-size-wrap');
+  const sideWrap = $('#side-image-size-wrap');
+  if (mainWrap) mainWrap.hidden = !imageModeMain;
+  if (sideWrap) sideWrap.hidden = !imageModeSide;
+  fillImageSizes($('#image-size'), mainMeta);
+  fillImageSizes($('#side-image-size'), sideMeta);
+  const mainProjectBtn = $('#btn-project-mode');
+  const sideProjectBtn = $('#side-btn-project-mode');
+  if (mainProjectBtn) {
+    mainProjectBtn.classList.toggle('active', projectModeMain);
+    mainProjectBtn.setAttribute('aria-pressed', projectModeMain ? 'true' : 'false');
+    mainProjectBtn.title = projectModeMain
+      ? 'Mode projet ZIP actif : décris le projet, joins des fichiers si besoin, puis envoie'
+      : 'Créer ou modifier un projet ZIP';
+  }
+  if (sideProjectBtn) {
+    sideProjectBtn.classList.toggle('active', projectModeSide);
+    sideProjectBtn.setAttribute('aria-pressed', projectModeSide ? 'true' : 'false');
+    sideProjectBtn.title = projectModeSide
+      ? 'Mode projet ZIP actif : décris le projet, joins des fichiers si besoin, puis envoie'
+      : 'Créer ou modifier un projet ZIP';
+  }
+  if (mainComposer) mainComposer.classList.toggle('project-mode-active', projectModeMain);
+  if (sideComposer) sideComposer.classList.toggle('project-mode-active', projectModeSide);
+  const input = $('#input');
+  if (input) input.placeholder = projectModeMain
+    ? 'Décris le projet complet ou la modification…'
+    : (imageModeMain ? 'Décris l’image à générer…' : 'Écris ton message…');
+  const sideInput = $('#side-input');
+  if (sideInput) sideInput.placeholder = projectModeSide
+    ? 'Décris le projet complet ou la modification…'
+    : (imageModeSide ? 'Décris l’image à générer…' : 'Pose une question');
+}
+function openImageModelPicker(target, provider) {
+  modalProvider = provider;
+  modelTarget = target;
+  modelFilter = 'image';
+  document.querySelectorAll('[data-filter]').forEach((chip) =>
+    chip.classList.toggle('active', chip.dataset.filter === 'image'));
+  openModal('#model-modal');
+  renderModelList();
+}
+function downloadGeneratedImage(message) {
+  if (!message || !message.generatedImage) return;
+  const mime = /^data:(image\/[a-z+.-]+);/i.exec(message.generatedImage);
+  const ext = mime && mime[1].includes('jpeg') ? 'jpg'
+    : (mime ? mime[1].split('/')[1].replace('svg+xml', 'svg') : 'png');
+  const a = document.createElement('a');
+  a.href = message.generatedImage;
+  a.download = 'cartel-ai-image.' + ext;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+function compressGeneratedImage(dataUrl) {
+  if (!dataUrl || dataUrl.length <= 1500000) return Promise.resolve(dataUrl);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const render = (maxSide, quality) => {
+          const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', quality);
+        };
+        let out = render(1024, 0.82);
+        if (out.length > 2500000) out = render(768, 0.72);
+        resolve(out.length < dataUrl.length ? out : dataUrl);
+      } catch { resolve(dataUrl); }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+async function requestGeneratedImage(provider, model, prompt, size, signal) {
+  const info = providerInfo(provider);
+  const key = getKey(provider);
+  let res;
+  try {
+    res = await imageRequest(info, key,
+      { model, prompt, ...(size ? { size } : {}) }, signal);
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new Error('Connexion impossible pour ' + info.label +
+      ' (réseau). Vérifie ta connexion puis réessaie.');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(errorMessage(res.status, JSON.stringify(data || {}), provider));
+  }
+  if (!data || typeof data.image !== 'string' ||
+      !/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(data.image)) {
+    throw new Error('Aucune image reçue. Réessaie.');
+  }
+  return compressGeneratedImage(data.image);
+}
+async function generateImageMain(prompt, existingAssistant) {
+  const conv = activeConv();
+  if (!conv || streaming) return;
+  const prov = providerOf(conv);
+  const info = providerInfo(prov);
+  if (!GUEST_MODE && !getKey(prov)) {
+    showError(info.label + ' : ajoute ta clé dans Réglages.');
+    openModal('#settings-modal'); renderKeyStatus();
+    return;
+  }
+  const meta = modelMeta(conv.model, prov);
+  if (!conv.model || meta.imageGeneration !== true) {
+    showError(prov === 'max'
+      ? 'La génération d’image n’est pas encore disponible sur Cartel Max. Choisis un modèle Image sur Standard ou Pro.'
+      : 'Ce modèle ne génère pas d’images. Choisis un modèle avec le badge Image.');
+    openImageModelPicker('main', prov);
+    return;
+  }
+  hideError();
+  streaming = true;
+  abortCtrl = new AbortController();
+  $('#btn-send').hidden = true; $('#btn-stop').hidden = false;
+  const assistant = existingAssistant || {
+    role: 'assistant', content: '', reasoning: '', provider: prov,
+    model: conv.model, imagePrompt: prompt,
+  };
+  const previousImage = assistant.generatedImage || null;
+  assistant.provider = prov;
+  assistant.model = conv.model;
+  assistant.imagePrompt = prompt;
+  assistant.imageGenerating = true;
+  delete assistant.generatedImage;
+  if (!existingAssistant) conv.messages.push(assistant);
+  renderMessages();
+  try {
+    const size = $('#image-size') ? $('#image-size').value : '';
+    assistant.generatedImage = await requestGeneratedImage(
+      prov, conv.model, prompt, size, abortCtrl.signal);
+    assistant.content = '';
+    conv.updatedAt = Date.now();
+  } catch (e) {
+    if (existingAssistant && previousImage) assistant.generatedImage = previousImage;
+    else conv.messages = conv.messages.filter((m) => m !== assistant);
+    assistant.imageGenerating = false;
+    saveConversations(); renderMessages();
+    if (e.name !== 'AbortError') {
+      showError(e.message || 'Génération d’image impossible. Réessaie.',
+        () => generateImageMain(prompt, existingAssistant));
+    }
+    finishStreaming();
+    return;
+  }
+  assistant.imageGenerating = false;
+  saveConversations(); renderMessages(); renderWelcome();
+  if (GUEST_MODE) guestHeartbeat();
+  finishStreaming();
+}
+function regenerateMainImage(idx) {
+  const conv = activeConv();
+  if (!conv || streaming) return;
+  const assistant = conv.messages[idx];
+  if (!assistant) return;
+  let prompt = assistant.imagePrompt || '';
+  if (!prompt) {
+    for (let i = idx - 1; i >= 0; i--) {
+      if (conv.messages[i].role === 'user') { prompt = conv.messages[i].content || ''; break; }
+    }
+  }
+  if (!prompt) { showError('Description de l’image introuvable.'); return; }
+  if (assistant.provider && assistant.model) {
+    conv.provider = assistant.provider;
+    conv.model = assistant.model;
+    activeProvider = assistant.provider;
+    renderModelButton();
+  }
+  generateImageMain(prompt, assistant);
+}
+async function generateImageSide(prompt, existingAssistant) {
+  const conv = activeConv();
+  if (!conv || sideStreaming) return;
+  const side = ensureSide(conv);
+  const prov = side.provider;
+  const info = providerInfo(prov);
+  if (!GUEST_MODE && !getKey(prov)) {
+    showSideError(info.label + ' : ajoute ta clé dans Réglages.');
+    openModal('#settings-modal'); renderKeyStatus();
+    return;
+  }
+  const meta = modelMeta(side.model, prov);
+  if (!side.model || meta.imageGeneration !== true) {
+    showSideError(prov === 'max'
+      ? 'La génération d’image n’est pas encore disponible sur Cartel Max. Choisis un modèle Image sur Standard ou Pro.'
+      : 'Ce modèle ne génère pas d’images. Choisis un modèle avec le badge Image.');
+    openImageModelPicker('side', prov);
+    return;
+  }
+  $('#side-error').hidden = true;
+  sideStreaming = true;
+  sideAbortCtrl = new AbortController();
+  $('#side-send').hidden = true; $('#side-stop').hidden = false;
+  const assistant = existingAssistant || {
+    role: 'assistant', content: '', reasoning: '', provider: prov,
+    model: side.model, imagePrompt: prompt,
+  };
+  const previousImage = assistant.generatedImage || null;
+  assistant.provider = prov;
+  assistant.model = side.model;
+  assistant.imagePrompt = prompt;
+  assistant.imageGenerating = true;
+  delete assistant.generatedImage;
+  if (!existingAssistant) side.messages.push(assistant);
+  renderSide();
+  try {
+    const size = $('#side-image-size') ? $('#side-image-size').value : '';
+    assistant.generatedImage = await requestGeneratedImage(
+      prov, side.model, prompt, size, sideAbortCtrl.signal);
+    assistant.content = '';
+  } catch (e) {
+    if (existingAssistant && previousImage) assistant.generatedImage = previousImage;
+    else side.messages = side.messages.filter((m) => m !== assistant);
+    assistant.imageGenerating = false;
+    saveConversations(); renderSide();
+    if (e.name !== 'AbortError') {
+      showSideError(e.message || 'Génération d’image impossible. Réessaie.',
+        () => generateImageSide(prompt, existingAssistant));
+    }
+    finishSideStreaming();
+    return;
+  }
+  assistant.imageGenerating = false;
+  saveConversations(); renderSide();
+  if (GUEST_MODE) guestHeartbeat();
+  finishSideStreaming();
+}
+function regenerateSideImage(idx) {
+  const conv = activeConv();
+  if (!conv || sideStreaming) return;
+  const side = ensureSide(conv);
+  const assistant = side.messages[idx];
+  if (!assistant) return;
+  let prompt = assistant.imagePrompt || '';
+  if (!prompt) {
+    for (let i = idx - 1; i >= 0; i--) {
+      if (side.messages[i].role === 'user') { prompt = side.messages[i].content || ''; break; }
+    }
+  }
+  if (!prompt) { showSideError('Description de l’image introuvable.'); return; }
+  if (assistant.provider && assistant.model) {
+    side.provider = assistant.provider;
+    side.model = assistant.model;
+    renderModelButton();
+  }
+  generateImageSide(prompt, assistant);
+}
+
+
+/* ---------------- Projets ZIP v18 ---------------- */
+const PROJECT_TEXT_EXTENSIONS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.jsonc', '.html', '.htm', '.css',
+  '.scss', '.sass', '.less', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx',
+  '.py', '.rb', '.php', '.java', '.kt', '.kts', '.swift', '.go', '.rs',
+  '.c', '.h', '.cpp', '.hpp', '.cs', '.sh', '.bash', '.zsh', '.ps1',
+  '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.env.example',
+  '.xml', '.svg', '.sql', '.csv', '.tsv', '.gitignore', '.dockerignore',
+  '.editorconfig', '.npmrc', '.nvmrc', '.prettierrc', '.eslintrc',
+]);
+function projectExtension(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.env.example')) return '.env.example';
+  const base = lower.split('/').pop();
+  if (['dockerfile', 'makefile', 'license', 'readme', 'procfile', 'gemfile',
+    'rakefile', 'vagrantfile'].includes(base)) return '.txt';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot) : '';
+}
+function validateProjectPathClient(rawPath) {
+  let name = String(rawPath || '').trim().replace(/\\/g, '/');
+  if (!name || name.length > 220) return null;
+  if (name.startsWith('/') || name.startsWith('~') || /^[A-Za-z]:/.test(name)) return null;
+  if (/[\0-\x1f\x7f]/.test(name)) return null;
+  const parts = name.split('/');
+  if (parts.length > 10) return null;
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return null;
+    if (part.length > 100 || /[<>:"|?*]/.test(part)) return null;
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(part)) return null;
+  }
+  name = parts.join('/');
+  return PROJECT_TEXT_EXTENSIONS.has(projectExtension(name)) ? name : null;
+}
+function validateAttachedProjectFiles(files) {
+  if (files.length > 80) throw new Error('Trop de fichiers : 80 maximum.');
+  const seen = new Set();
+  let total = 0;
+  for (const file of files) {
+    const key = file.path.toLowerCase();
+    if (seen.has(key)) throw new Error('Fichier en double : ' + file.path);
+    seen.add(key);
+    const bytes = new TextEncoder().encode(file.content).length;
+    if (bytes > 512 * 1024) throw new Error('Fichier trop volumineux : ' + file.path);
+    total += bytes;
+    if (total > 2 * 1024 * 1024) throw new Error('Projet joint trop volumineux : 2 Mo maximum.');
+    file.size = bytes;
+  }
+  return files;
+}
+async function inflateProjectEntry(bytes) {
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error('ZIP compressé non lisible dans ce navigateur. Joins les fichiers texte.');
+  }
+  const stream = new Blob([bytes]).stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function readProjectZip(file) {
+  if (file.size > 8 * 1024 * 1024) throw new Error('ZIP trop volumineux : 8 Mo maximum.');
+  const buffer = await file.arrayBuffer();
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('ZIP illisible.');
+  const count = view.getUint16(eocd + 10, true);
+  const centralSize = view.getUint32(eocd + 12, true);
+  const centralOffset = view.getUint32(eocd + 16, true);
+  if (count > 120 || centralOffset + centralSize > bytes.length) {
+    throw new Error('ZIP refusé : trop de fichiers ou structure invalide.');
+  }
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const files = [];
+  let offset = centralOffset;
+  let total = 0;
+  for (let index = 0; index < count; index++) {
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error('ZIP illisible.');
+    }
+    const flags = view.getUint16(offset + 8, true);
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const size = view.getUint32(offset + 24, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const nameBytes = bytes.slice(offset + 46, offset + 46 + nameLength);
+    let name;
+    try { name = decoder.decode(nameBytes); } catch { throw new Error('ZIP illisible.'); }
+    offset += 46 + nameLength + extraLength + commentLength;
+    if (name.endsWith('/')) continue;
+    if (flags & 1) throw new Error('ZIP protégé par mot de passe refusé.');
+    const cleanPath = validateProjectPathClient(name);
+    if (!cleanPath) throw new Error('Chemin ou type de fichier refusé dans le ZIP : ' + name.slice(0, 80));
+    if (size > 2 * 1024 * 1024) throw new Error('Fichier trop volumineux dans le ZIP : ' + cleanPath);
+    total += size;
+    if (total > 8 * 1024 * 1024) throw new Error('ZIP refusé : contenu trop volumineux.');
+    if (compressedSize > 0 && size / compressedSize > 100) {
+      throw new Error('ZIP refusé : compression anormale.');
+    }
+    if (localOffset + 30 > bytes.length ||
+        view.getUint32(localOffset, true) !== 0x04034b50) {
+      throw new Error('ZIP illisible.');
+    }
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const localExtraLength = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > bytes.length) throw new Error('ZIP illisible.');
+    let data;
+    if (method === 0) data = bytes.slice(dataStart, dataEnd);
+    else if (method === 8) data = await inflateProjectEntry(bytes.slice(dataStart, dataEnd));
+    else throw new Error('ZIP refusé : compression non prise en charge.');
+    if (data.length !== size) throw new Error('ZIP illisible.');
+    let content;
+    try { content = decoder.decode(data); } catch {
+      throw new Error('Fichier texte illisible dans le ZIP : ' + cleanPath);
+    }
+    if (content.includes('\0')) throw new Error('Fichier binaire refusé : ' + cleanPath);
+    files.push({ path: cleanPath, content, size });
+  }
+  return validateAttachedProjectFiles(files);
+}
+async function readAttachedProjectFiles(fileList) {
+  const selected = [...fileList];
+  if (!selected.length) return [];
+  let files = [];
+  for (const file of selected) {
+    if (/\.zip$/i.test(file.name)) {
+      files.push(...await readProjectZip(file));
+    } else {
+      const cleanPath = validateProjectPathClient(file.name);
+      if (!cleanPath) throw new Error('Type de fichier refusé : ' + file.name);
+      if (file.size > 512 * 1024) throw new Error('Fichier trop volumineux : ' + file.name);
+      const content = await file.text();
+      if (content.includes('\0')) throw new Error('Fichier binaire refusé : ' + file.name);
+      files.push({ path: cleanPath, content, size: file.size });
+    }
+  }
+  // Un ZIP de projet contient souvent un dossier racine unique : on le retire
+  // pour garder des chemins simples, seulement si tous les fichiers le partagent.
+  if (files.length > 1 && files.every((file) => file.path.includes('/'))) {
+    const root = files[0].path.split('/')[0];
+    if (files.every((file) => file.path.split('/')[0] === root)) {
+      files = files.map((file) => Object.assign({}, file, {
+        path: file.path.slice(root.length + 1),
+      })).filter((file) => validateProjectPathClient(file.path));
+    }
+  }
+  return validateAttachedProjectFiles(files);
+}
+function renderProjectAttachment(side) {
+  const files = side ? sideAttachedProjectFiles : attachedProjectFiles;
+  const preview = side ? $('#side-attach-preview') : $('#attach-preview');
+  if (!preview) return;
+  if (!files.length) {
+    if (!(side ? sideAttachedImage : attachedImage)) {
+      preview.hidden = true;
+      preview.innerHTML = '';
+    }
+    return;
+  }
+  preview.innerHTML = '<div class="project-attach-list">' +
+    files.slice(0, 8).map((file) =>
+      '<span class="project-attach-chip"><span>' + esc(file.path) + '</span>' +
+      '<small>' + esc(fmtBytes(file.size)) + '</small></span>').join('') +
+    (files.length > 8
+      ? '<span class="project-attach-chip">+' + (files.length - 8) + ' fichiers</span>' : '') +
+    '<button class="btn-ghost small" id="' + (side ? 'side-' : '') +
+    'project-attach-remove">Retirer</button></div>';
+  preview.hidden = false;
+  const remove = document.getElementById((side ? 'side-' : '') + 'project-attach-remove');
+  if (remove) remove.addEventListener('click', () => clearProjectAttachment(side));
+}
+function clearProjectAttachment(side) {
+  if (side) {
+    sideAttachedProjectFiles = [];
+    const input = $('#side-project-file-input');
+    if (input) input.value = '';
+  } else {
+    attachedProjectFiles = [];
+    const input = $('#project-file-input');
+    if (input) input.value = '';
+  }
+  renderProjectAttachment(side);
+}
+async function handleProjectFilesSelected(side, fileList) {
+  try {
+    const files = await readAttachedProjectFiles(fileList);
+    if (side) sideAttachedProjectFiles = files;
+    else attachedProjectFiles = files;
+    renderProjectAttachment(side);
+  } catch (error) {
+    if (side) showSideError(error.message || 'Fichiers illisibles.');
+    else showError(error.message || 'Fichiers illisibles.');
+  }
+}
+function downloadProject(message) {
+  const stored = message && message.projectId
+    ? projectDownloads.get(message.projectId) : null;
+  if (!stored || !stored.zipBase64) {
+    showError('Ce ZIP n’est plus en mémoire. Clique Régénérer pour le recréer.');
+    return;
+  }
+  const binary = atob(stored.zipBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const blob = new Blob([bytes], { type: 'application/zip' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = stored.fileName || 'cartel-ai-projet.zip';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function requestProject(provider, model, prompt, files, signal) {
+  const info = providerInfo(provider);
+  const key = getKey(provider);
+  let res;
+  try {
+    res = await projectRequest(info, key, {
+      model,
+      prompt,
+      files: files.map((file) => ({ path: file.path, content: file.content })),
+    }, signal);
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new Error('Connexion impossible pour ' + info.label +
+      ' (réseau). Vérifie ta connexion puis réessaie.');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(errorMessage(res.status, JSON.stringify(data || {}), provider));
+  }
+  if (!data || typeof data.zipBase64 !== 'string' || !data.zipBase64 ||
+      !Array.isArray(data.files) || !data.files.length) {
+    throw new Error('Aucun projet reçu. Réessaie.');
+  }
+  return data;
+}
+function applyProjectResult(assistant, data, prompt, files) {
+  const projectId = uid();
+  assistant.projectId = projectId;
+  assistant.projectPrompt = prompt;
+  assistant.projectName = data.projectName || 'cartel-ai-projet';
+  assistant.projectFileName = data.fileName || (assistant.projectName + '.zip');
+  assistant.projectZipSize = data.zipSize || 0;
+  assistant.projectFiles = data.files.map((file) => ({
+    path: String(file.path || ''),
+    size: Number(file.size) || 0,
+    preview: String(file.preview || '').slice(0, 500),
+  }));
+  assistant.projectChanges = data.changes || {};
+  assistant.projectWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+  assistant.content = typeof data.summary === 'string' && data.summary
+    ? data.summary : 'Projet prêt.';
+  projectDownloads.set(projectId, {
+    zipBase64: data.zipBase64,
+    fileName: assistant.projectFileName,
+  });
+  projectRequests.set(projectId, { prompt, files: files.slice() });
+}
+async function generateProjectMain(prompt, files, existingAssistant) {
+  const conv = activeConv();
+  if (!conv || streaming) return;
+  const prov = providerOf(conv);
+  const info = providerInfo(prov);
+  if (!GUEST_MODE && !getKey(prov)) {
+    showError(info.label + ' : ajoute ta clé dans Réglages.');
+    openModal('#settings-modal'); renderKeyStatus();
+    return;
+  }
+  const meta = modelMeta(conv.model, prov);
+  if (!conv.model || meta.files === false || meta.imageGeneration === true) {
+    showError('Ce modèle ne crée pas de fichiers. Choisis un modèle avec le badge Fichiers.');
+    modalProvider = prov; modelTarget = 'main'; modelFilter = 'files';
+    document.querySelectorAll('[data-filter]').forEach((chip) =>
+      chip.classList.toggle('active', chip.dataset.filter === 'files'));
+    openModal('#model-modal'); renderModelList();
+    return;
+  }
+  hideError();
+  streaming = true;
+  abortCtrl = new AbortController();
+  $('#btn-send').hidden = true; $('#btn-stop').hidden = false;
+  const assistant = existingAssistant || {
+    role: 'assistant', content: '', reasoning: '', provider: prov, model: conv.model,
+  };
+  assistant.provider = prov;
+  assistant.model = conv.model;
+  assistant.projectGenerating = true;
+  if (!existingAssistant) conv.messages.push(assistant);
+  renderMessages();
+  try {
+    const data = await requestProject(prov, conv.model, prompt, files || [], abortCtrl.signal);
+    applyProjectResult(assistant, data, prompt, files || []);
+    conv.updatedAt = Date.now();
+  } catch (e) {
+    conv.messages = conv.messages.filter((m) => m !== assistant || existingAssistant);
+    assistant.projectGenerating = false;
+    saveConversations(); renderMessages();
+    if (e.name !== 'AbortError') {
+      showError(e.message || 'Création du projet impossible. Réessaie.',
+        () => generateProjectMain(prompt, files, existingAssistant));
+    }
+    finishStreaming();
+    return;
+  }
+  assistant.projectGenerating = false;
+  saveConversations(); renderMessages(); renderWelcome();
+  if (GUEST_MODE) guestHeartbeat();
+  finishStreaming();
+}
+function regenerateMainProject(idx) {
+  const conv = activeConv();
+  if (!conv || streaming) return;
+  const assistant = conv.messages[idx];
+  if (!assistant) return;
+  const stored = assistant.projectId ? projectRequests.get(assistant.projectId) : null;
+  let prompt = stored ? stored.prompt : (assistant.projectPrompt || '');
+  if (!prompt) {
+    for (let i = idx - 1; i >= 0; i--) {
+      if (conv.messages[i].role === 'user') { prompt = conv.messages[i].content || ''; break; }
+    }
+  }
+  if (!prompt) { showError('Demande du projet introuvable.'); return; }
+  if (assistant.provider && assistant.model) {
+    conv.provider = assistant.provider;
+    conv.model = assistant.model;
+    activeProvider = assistant.provider;
+    renderModelButton();
+  }
+  generateProjectMain(prompt, stored ? stored.files : [], assistant);
+}
+async function generateProjectSide(prompt, files, existingAssistant) {
+  const conv = activeConv();
+  if (!conv || sideStreaming) return;
+  const side = ensureSide(conv);
+  const prov = side.provider;
+  const info = providerInfo(prov);
+  if (!GUEST_MODE && !getKey(prov)) {
+    showSideError(info.label + ' : ajoute ta clé dans Réglages.');
+    openModal('#settings-modal'); renderKeyStatus();
+    return;
+  }
+  const meta = modelMeta(side.model, prov);
+  if (!side.model || meta.files === false || meta.imageGeneration === true) {
+    showSideError('Ce modèle ne crée pas de fichiers. Choisis un modèle avec le badge Fichiers.');
+    modalProvider = prov; modelTarget = 'side'; modelFilter = 'files';
+    document.querySelectorAll('[data-filter]').forEach((chip) =>
+      chip.classList.toggle('active', chip.dataset.filter === 'files'));
+    openModal('#model-modal'); renderModelList();
+    return;
+  }
+  $('#side-error').hidden = true;
+  sideStreaming = true;
+  sideAbortCtrl = new AbortController();
+  $('#side-send').hidden = true; $('#side-stop').hidden = false;
+  const assistant = existingAssistant || {
+    role: 'assistant', content: '', reasoning: '', provider: prov, model: side.model,
+  };
+  assistant.provider = prov;
+  assistant.model = side.model;
+  assistant.projectGenerating = true;
+  if (!existingAssistant) side.messages.push(assistant);
+  renderSide();
+  try {
+    const data = await requestProject(prov, side.model, prompt, files || [], sideAbortCtrl.signal);
+    applyProjectResult(assistant, data, prompt, files || []);
+  } catch (e) {
+    side.messages = side.messages.filter((m) => m !== assistant || existingAssistant);
+    assistant.projectGenerating = false;
+    saveConversations(); renderSide();
+    if (e.name !== 'AbortError') {
+      showSideError(e.message || 'Création du projet impossible. Réessaie.',
+        () => generateProjectSide(prompt, files, existingAssistant));
+    }
+    finishSideStreaming();
+    return;
+  }
+  assistant.projectGenerating = false;
+  saveConversations(); renderSide();
+  if (GUEST_MODE) guestHeartbeat();
+  finishSideStreaming();
+}
+function regenerateSideProject(idx) {
+  const conv = activeConv();
+  if (!conv || sideStreaming) return;
+  const side = ensureSide(conv);
+  const assistant = side.messages[idx];
+  if (!assistant) return;
+  const stored = assistant.projectId ? projectRequests.get(assistant.projectId) : null;
+  let prompt = stored ? stored.prompt : (assistant.projectPrompt || '');
+  if (!prompt) {
+    for (let i = idx - 1; i >= 0; i--) {
+      if (side.messages[i].role === 'user') { prompt = side.messages[i].content || ''; break; }
+    }
+  }
+  if (!prompt) { showSideError('Demande du projet introuvable.'); return; }
+  if (assistant.provider && assistant.model) {
+    side.provider = assistant.provider;
+    side.model = assistant.model;
+    renderModelButton();
+  }
+  generateProjectSide(prompt, stored ? stored.files : [], assistant);
+}
+
 /* ---------------- Dictée vocale ---------------- */
 function dictate(inputEl, btn) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { showError('Dictée vocale non disponible dans ce navigateur.'); return; }
+  if (!SR) { showError('Dictée vocale indisponible.'); return; }
   const rec = new SR();
   rec.lang = 'fr-FR'; rec.interimResults = false;
   btn.classList.add('listening');
@@ -1780,7 +2825,7 @@ function init() {
       button.textContent = 'Copié ✓';
     } catch {
       button.textContent = 'Copie impossible';
-      showError('Copie impossible dans ce navigateur. Sélectionne le code manuellement.');
+      showError('Copie impossible. Sélectionne le code manuellement.');
     }
     setTimeout(() => { button.innerHTML = old; }, 1400);
   });
@@ -1814,10 +2859,15 @@ function init() {
     });
   });
   const switchProvider = async (target, prov) => {
-    if (GUEST_MODE && !modelsFor(prov).length) {
+    if (GUEST_MODE && !modelsFor(prov).length &&
+        !(prov === 'pro' && guestProAuthorized())) {
       showError('Aucun modèle ' + providerInfo(prov).label + ' pour le moment.');
       renderAll();
       return;
+    }
+    if (GUEST_MODE && prov === 'pro' && guestProAuthorized() &&
+        !modelsFor('pro').length) {
+      showError(guestProUnavailableMessage());
     }
     const conv = ensureConv();
     if (target === 'side') {
@@ -1869,8 +2919,7 @@ function init() {
       return;
     }
     if (!getKey(modalProvider)) {
-      showError('Ajoute ta clé ' + providerInfo(modalProvider).label +
-        ' pour charger les modèles en direct.');
+      showError(providerInfo(modalProvider).label + ' : ajoute ta clé dans Réglages.');
       return;
     }
     try { await fetchModels(modalProvider); renderModelList(); renderModelButton(); }
@@ -1883,28 +2932,26 @@ function init() {
     $(prefix + 'btn-save-key').addEventListener('click', async () => {
       const { input, status } = keyEls(prov);
       const v = input.value.trim();
-      if (!v) { status.textContent = 'Colle d’abord ta clé dans le champ.'; return; }
+      if (!v) { status.textContent = 'Colle ta clé d’abord.'; return; }
       localStorage.setItem(providerInfo(prov).lsKey, v);
-      status.textContent = 'Clé enregistrée dans ce navigateur. Test en cours…';
+      status.textContent = 'Enregistrée ✓';
       try {
         const n = await testKey(v, prov);
-        status.textContent = 'Clé valide ✓ — ' + n + ' modèles accessibles avec ta clé ' +
-          providerInfo(prov).label + '.';
+        status.textContent = 'Valide ✓ — ' + n + ' modèles';
         await fetchModels(prov).catch(() => {});
         renderWelcome(); renderModelButton(); renderConvList();
       } catch (e) { status.textContent = e.message; }
       input.value = '';
-      input.placeholder = '•••••••••••• (clé déjà enregistrée)';
+      input.placeholder = '••••••••••••';
     });
     $(prefix + 'btn-test-key').addEventListener('click', async () => {
       const { input, status } = keyEls(prov);
       const v = input.value.trim() || getKey(prov);
-      if (!v) { status.textContent = 'Aucune clé à tester : colle ta clé d’abord.'; return; }
+      if (!v) { status.textContent = 'Colle ta clé d’abord.'; return; }
       status.textContent = 'Test en cours…';
       try {
         const n = await testKey(v, prov);
-        status.textContent = 'Clé valide ✓ — ' + n + ' modèles accessibles avec ta clé ' +
-          providerInfo(prov).label + '.';
+        status.textContent = 'Valide ✓ — ' + n + ' modèles';
       } catch (e) { status.textContent = e.message; }
     });
     $(prefix + 'btn-delete-key').addEventListener('click', () => {
@@ -1913,7 +2960,7 @@ function init() {
       liveByProvider[prov] = false; errorByProvider[prov] = '';
       modelsByProvider[prov] = [];
       renderKeyStatus(); renderWelcome(); renderModelButton();
-      status.textContent = 'Clé ' + providerInfo(prov).label + ' supprimée de ce navigateur.';
+      status.textContent = 'Supprimée.';
     });
   }
 
@@ -1938,6 +2985,30 @@ function init() {
 
   $('#btn-export').addEventListener('click', () => exportConversation());
   $('#btn-send').addEventListener('click', sendMessage);
+  $('#btn-image-mode').addEventListener('click', () => {
+    imageModeMain = !imageModeMain;
+    if (imageModeMain) projectModeMain = false;
+    renderImageMode();
+    $('#input').focus();
+  });
+  $('#side-btn-image-mode').addEventListener('click', () => {
+    imageModeSide = !imageModeSide;
+    if (imageModeSide) projectModeSide = false;
+    renderImageMode();
+    $('#side-input').focus();
+  });
+  $('#btn-project-mode').addEventListener('click', () => {
+    projectModeMain = !projectModeMain;
+    if (projectModeMain) imageModeMain = false;
+    renderImageMode();
+    $('#input').focus();
+  });
+  $('#side-btn-project-mode').addEventListener('click', () => {
+    projectModeSide = !projectModeSide;
+    if (projectModeSide) imageModeSide = false;
+    renderImageMode();
+    $('#side-input').focus();
+  });
   $('#btn-stop').addEventListener('click', () => { if (abortCtrl) abortCtrl.abort(); });
   const input = $('#input');
   input.addEventListener('input', () => autoGrow(input));
@@ -1945,7 +3016,13 @@ function init() {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
   });
 
-  $('#btn-attach').addEventListener('click', () => $('#file-input').click());
+  $('#btn-attach').addEventListener('click', () => {
+    if (projectModeMain) $('#project-file-input').click();
+    else $('#file-input').click();
+  });
+  $('#project-file-input').addEventListener('change', (e) => {
+    handleProjectFilesSelected(false, e.target.files);
+  });
   $('#file-input').addEventListener('change', (e) => {
     const file = e.target.files[0]; if (!file) return;
     if (file.size > 8 * 1024 * 1024) { showError('Image trop lourde (8 Mo maximum).'); return; }
@@ -1983,7 +3060,13 @@ function init() {
   $('#btn-mic').addEventListener('click', (e) => dictate($('#input'), e.currentTarget));
   $('#side-mic').addEventListener('click', (e) => dictate($('#side-input'), e.currentTarget));
   $('#side-send').addEventListener('click', sendSideMessage);
-  $('#side-attach').addEventListener('click', () => $('#side-file-input').click());
+  $('#side-attach').addEventListener('click', () => {
+    if (projectModeSide) $('#side-project-file-input').click();
+    else $('#side-file-input').click();
+  });
+  $('#side-project-file-input').addEventListener('change', (e) => {
+    handleProjectFilesSelected(true, e.target.files);
+  });
   $('#side-file-input').addEventListener('change', (e) => {
     const file = e.target.files[0]; if (!file) return;
     if (file.size > 8 * 1024 * 1024) { showSideError('Image trop lourde (8 Mo maximum).'); return; }

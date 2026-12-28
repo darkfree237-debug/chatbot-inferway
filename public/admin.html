@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v16.1-pro">
+<meta name="cartel-ai-version" content="v18-zip">
 <title>Cartel AI — Administration</title>
 <style>
 :root{--bg:#07090f;--panel:#10131d;--panel2:#151a28;--panel3:#1c2233;--line:#232b40;
@@ -325,10 +325,10 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
             <label class="check"><input id="set-access-pro" type="checkbox">
               <span>Cartel Pro<small>Seules les personnes autorisées individuellement le verront.</small></span></label>
             <label class="check"><input id="set-access-max" type="checkbox">
-              <span>Cartel Max<small>105 modèles gratuits jusqu’au 1er janvier 2027.</small></span></label>
-            <label class="field"><span>Modèles Standard, un par ligne</span>
+              <span>Cartel Max<small>105 modèles.</small></span></label>
+            <label class="field"><span>Modèles Standard, un par ligne (badge Image = génération d’image)</span>
               <textarea id="set-models-standard" rows="5" spellcheck="false" required></textarea></label>
-            <p class="muted small">Modèles Pro : tous les modèles activés pour la clé serveur sont chargés automatiquement, sans liste manuelle.</p>
+            <p class="muted small">Modèles Pro : automatique, sans liste manuelle.</p>
             <label class="field"><span>Modèles Max, un par ligne (* pour les 105)</span>
               <textarea id="set-models-max" rows="5" spellcheck="false" required></textarea></label>
             <p id="settings-error" class="error" role="alert"></p>
@@ -348,8 +348,8 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
           </form>
         </section>
         <section class="card" aria-labelledby="config-title">
-          <h2 id="config-title" style="font-size:20px;margin:0 0 4px">Clés et accès</h2>
-          <p class="muted small">Aucune clé n’est affichée ici.</p>
+          <h2 id="config-title" style="font-size:20px;margin:0 0 4px">Accès</h2>
+
           <div class="config">
             <div><b id="config-standard">—</b><span>Clé Cartel Standard</span></div>
             <div><b id="config-pro">—</b><span>Clé Cartel Pro</span></div>
@@ -359,7 +359,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
           </div>
           <ul id="access-diagnostics" class="muted small" style="margin:12px 0 0;padding-left:18px;line-height:1.6"></ul>
           <div class="actions" style="margin-top:12px">
-            <button id="btn-pro-test" class="btn-ghost btn-small" type="button">Tester la connexion Pro</button>
+            <button id="btn-pro-test" class="btn-ghost btn-small" type="button">Tester Cartel Pro</button>
           </div>
           <p id="pro-test-result" class="muted small" role="status"></p>
         </section>
@@ -379,6 +379,6 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
-<script src="/admin.js?v=19"></script>
+<script src="/admin.js?v=22"></script>
 </body>
 </html>

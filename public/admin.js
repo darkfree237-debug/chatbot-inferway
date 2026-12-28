@@ -4,7 +4,7 @@
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.
    Aucun secret n'est reçu ni affiché. */
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.3.0';
 const $ = (selector) => document.querySelector(selector);
 /* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, requêtes
    no-store, rechargement unique si un onglet restauré exécute une ancienne
@@ -77,7 +77,7 @@ async function api(path, options) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = data && data.error && data.error.message
-      ? data.error.message : 'Erreur du serveur (' + response.status + ').';
+      ? data.error.message : 'Une erreur est survenue. Réessaie.';
     const error = new Error(message);
     error.status = response.status;
     throw error;
@@ -116,7 +116,7 @@ async function copyTextExact(text) {
   area.select();
   const ok = document.execCommand('copy');
   area.remove();
-  if (!ok) throw new Error('Copie impossible dans ce navigateur.');
+  if (!ok) throw new Error('Copie impossible.');
 }
 function toast(text, type) {
   const box = $('#toasts');
@@ -446,7 +446,9 @@ function renderStats(stats) {
     diagnostics.textContent = '';
     for (const item of stats.accessDiagnostics || []) {
       const li = document.createElement('li');
-      li.textContent = item.message;
+      li.dataset.access = item.access || '';
+      li.dataset.ready = item.ready ? 'true' : 'false';
+      li.textContent = (item.ready ? '✓ ' : '⚠ ') + item.message;
       diagnostics.appendChild(li);
     }
   }
@@ -461,7 +463,7 @@ async function refreshStats() {
 }
 function startPolling() {
   if (pollTimer) return;
-  setLiveState('connecting', 'Secours 5 s');
+  setLiveState('connecting', 'Connexion…');
   pollTimer = setInterval(() => { refreshStats().catch(() => {}); }, 5000);
 }
 function stopPolling() {

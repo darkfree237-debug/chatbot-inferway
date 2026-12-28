@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v16.1-pro">
+<meta name="cartel-ai-version" content="v18-zip">
 <title>Cartel AI — chat multi-modèles</title>
-<meta name="description" content="Cartel AI : chat multi-modèles, trois accès configurables, modèles chargés avec tes propres clés API.">
+<meta name="description" content="Cartel AI : Standard, Pro et Max.">
 <style>
 /* Socle critique anti-cache : même sans aucun CSS externe,
    aucune icône géante, aucun contrôle natif brut, fond sombre garanti. */
@@ -461,6 +461,86 @@ hr{border:0;border-top:1px solid var(--line-soft);margin:22px 0}
   *,*::before,*::after{animation-duration:.001s!important;transition-duration:.001s!important;scroll-behavior:auto!important}
 }
 body.resizing *,body.resizing *::before,body.resizing *::after{transition:none!important}
+/* Logos de modèles v17.1 : intégrés localement, aucun appel externe */
+.model-logo{display:inline-grid;place-items:center;flex:0 0 auto;width:28px;height:28px;border-radius:9px;background:rgba(255,255,255,.06);border:1px solid var(--line-soft)}
+.model-logo svg{width:18px;height:18px;display:block}
+.model-logo.monogram{font-size:10.5px;font-weight:800;letter-spacing:.02em;color:var(--muted)}
+.model-logo.in-composer{width:24px;height:24px;border-radius:8px}
+.model-logo.in-composer svg{width:16px;height:16px}
+.model-logo.in-badge{width:22px;height:22px;border-radius:7px}
+.model-logo.in-badge svg{width:15px;height:15px}
+#model-btn-logo,#side-model-logo{display:inline-flex;flex:0 0 auto}
+@media(max-width:560px){.model-item{flex-direction:row;flex-wrap:wrap}.model-logo.in-list{width:26px;height:26px}}
+/* Génération d'image v17 */
+.image-mode-btn{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;padding:8px 11px;border-radius:999px;border:1px solid var(--line-soft);color:var(--muted);font-size:13.5px;font-weight:620;transition:background .15s,color .15s,border-color .15s}
+.image-mode-btn svg{width:18px;height:18px}
+.image-mode-btn:hover{background:var(--panel3);color:var(--text)}
+.image-mode-btn.active{background:rgba(229,72,77,.16);border-color:rgba(229,72,77,.65);color:#ff9a9e}
+.image-size-wrap{flex:0 0 auto}
+.image-size-wrap select{max-width:112px}
+.generated-image{display:block;width:100%;max-width:760px;height:auto;border-radius:18px;border:1px solid var(--line-soft);background:var(--panel);margin:4px 0 12px}
+.side-msg .generated-image{max-width:100%;border-radius:14px}
+.image-progress{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line-soft);border-radius:16px;padding:18px;color:var(--muted);max-width:760px}
+.image-progress .typing{padding:0}
+.image-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.image-actions button{border:1px solid var(--line);background:var(--panel2);border-radius:10px;padding:8px 12px;font-size:13px;color:var(--text)}
+.image-actions button:hover{background:var(--panel3)}
+.badge.image{background:rgba(124,199,255,.13);color:#7cc7ff;border:1px solid rgba(124,199,255,.45)}
+#side-composer .image-mode-btn span{display:none}
+#side-composer .image-mode-btn{padding:8px}
+#side-composer .model-btn{min-width:0}
+#side-composer .provider-wrap select{max-width:78px}
+#composer.image-mode-active #access-badge,
+#composer.image-mode-active #btn-attach,
+#side-composer.image-mode-active #side-attach,
+#side-composer.image-mode-active .provider-wrap{display:none}
+#side-composer .image-size-wrap select{max-width:66px;padding-left:5px;padding-right:15px}
+#side-composer.image-mode-active .provider-wrap select{max-width:72px}
+#side-composer.image-mode-active .model-btn{min-width:54px}
+#side-composer.image-mode-active #side-mic,
+#side-composer.image-mode-active .reasoning-effort-wrap{display:none}
+@media(max-width:760px){.image-mode-btn span{display:none}.image-mode-btn{padding:8px}.image-size-wrap select{max-width:82px;font-size:13px}
+#composer.image-mode-active #btn-mic,
+#composer.image-mode-active .reasoning-effort-wrap{display:none}}
+@media(max-width:480px){#composer .image-size-wrap select{max-width:94px;padding-left:4px}#composer .provider-wrap select{max-width:62px}#composer .model-btn{min-width:0}}
+
+/* Projets ZIP v18 */
+.project-mode-btn{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;padding:8px 11px;border-radius:999px;border:1px solid var(--line-soft);color:var(--muted);font-size:13.5px;font-weight:620;transition:background .15s,color .15s,border-color .15s}
+.project-mode-btn svg{width:18px;height:18px}
+.project-mode-btn:hover{background:var(--panel3);color:var(--text)}
+.project-mode-btn.active{background:rgba(46,196,182,.14);border-color:rgba(46,196,182,.6);color:#7de8dc}
+#side-composer .project-mode-btn span{display:none}
+#side-composer .project-mode-btn{padding:8px}
+#composer.project-mode-active #access-badge,#composer.project-mode-active .reasoning-effort-wrap,#side-composer.project-mode-active .reasoning-effort-wrap,#side-composer.project-mode-active #side-mic{display:none}
+@media(max-width:760px){.project-mode-btn span{display:none}.project-mode-btn{padding:8px}#composer.project-mode-active #btn-mic{display:none}}
+.project-card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px;max-width:760px;margin:4px 0 12px}
+.project-card-head{display:flex;gap:14px;align-items:flex-start}
+.project-file-ico{width:48px;height:48px;flex:0 0 48px;display:grid;place-items:center;border-radius:14px;background:rgba(46,196,182,.12);border:1px solid rgba(46,196,182,.4);color:#7de8dc}
+.project-file-ico svg{width:24px;height:24px}
+.project-card h3{margin:0 0 5px;font-size:17px;overflow-wrap:anywhere}
+.project-card p{margin:0;color:var(--muted);line-height:1.55}
+.project-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;color:var(--muted);font-size:13px}
+.project-meta span{border:1px solid var(--line-soft);background:var(--panel2);border-radius:999px;padding:5px 10px}
+.project-warnings{margin-top:12px;color:#ffd27a;line-height:1.5;font-size:14px}
+.project-changes{margin-top:12px;color:var(--muted);line-height:1.6;font-size:14px;overflow-wrap:anywhere}
+.project-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.project-actions button{border:1px solid var(--line);background:var(--panel2);border-radius:10px;padding:9px 13px;font-size:13.5px;color:var(--text)}
+.project-actions button.primary{background:var(--accent);border-color:var(--accent);color:white;font-weight:700}
+.project-actions button:hover{filter:brightness(1.12)}
+.project-files{margin-top:14px;border-top:1px solid var(--line-soft);padding-top:12px}
+.project-files summary{cursor:pointer;font-weight:620}
+.project-file-list{display:flex;flex-direction:column;gap:7px;margin-top:11px;max-height:340px;overflow:auto}
+.project-file-row{border:1px solid var(--line-soft);background:var(--panel2);border-radius:11px;padding:9px 11px}
+.project-file-row summary{display:flex;justify-content:space-between;gap:12px;font-weight:560;overflow-wrap:anywhere}
+.project-file-row small{color:var(--muted);white-space:nowrap}
+.project-file-row pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#07090f;border-radius:9px;padding:11px;max-height:240px;overflow:auto;font-size:12.5px;line-height:1.55}
+.project-progress{display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line-soft);border-radius:16px;padding:18px;color:var(--muted);max-width:760px}
+.project-progress .typing{padding:0}
+.project-attach-list{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.project-attach-chip{display:inline-flex;gap:7px;align-items:center;border:1px solid var(--line);background:var(--panel2);border-radius:999px;padding:6px 10px;font-size:12.5px;max-width:100%}
+.project-attach-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge.files{background:rgba(46,196,182,.12);color:#7de8dc;border:1px solid rgba(46,196,182,.45)}
+.user-project-files{margin-top:8px;color:var(--muted);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 /* ---------- Mode invité : aucun réglage propriétaire visible ---------- */
 body.guest-mode #btn-settings,body.guest-mode #profile,body.guest-mode #access-badge{display:none!important}
 .provider-tabs .chip:disabled,.provider-wrap select:disabled{opacity:.42;cursor:not-allowed}
@@ -539,7 +619,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
       </section>
       <div id="guest-card" class="guest-card" hidden>
         <span class="avatar-user" id="guest-avatar" aria-hidden="true">I</span>
-        <span class="guest-txt"><strong id="guest-name">Accès invité</strong><small id="guest-subtitle">Session privée sur cet appareil</small></span>
+        <span class="guest-txt"><strong id="guest-name">Accès invité</strong><small id="guest-subtitle">Messages restants</small></span>
         <button id="btn-guest-logout" class="guest-logout" type="button">Sortir</button>
       </div>
     </div>
@@ -571,7 +651,12 @@ body.guest-mode #guest-quota-top{display:inline-flex}
         <div class="composer-bar">
           <button id="btn-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image">+</button>
           <input id="file-input" type="file" accept="image/*" hidden>
-          <button id="access-badge" class="access-badge" title="Clés API : gérer mes accès">
+          <button id="btn-image-mode" class="image-mode-btn" type="button" aria-pressed="false" title="Générer une image" aria-label="Générer une image"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17 4.5-4.5 3 3L16 12l3 3"/></svg><span>Image</span></button>
+          <button id="btn-project-mode" class="project-mode-btn" type="button" aria-pressed="false" title="Créer ou modifier un projet ZIP" aria-label="Créer ou modifier un projet ZIP"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 10v6M9.5 13.5 12 16l2.5-2.5"/></svg><span>Projet ZIP</span></button>
+          <input id="project-file-input" type="file" multiple accept=".zip,.txt,.md,.markdown,.json,.jsonc,.html,.htm,.css,.scss,.sass,.less,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.rb,.php,.java,.kt,.kts,.swift,.go,.rs,.c,.h,.cpp,.hpp,.cs,.sh,.bash,.zsh,.ps1,.yml,.yaml,.toml,.ini,.cfg,.conf,.xml,.svg,.sql,.csv,.tsv" hidden>
+          <label class="effort-wrap image-size-wrap" id="image-size-wrap" hidden><span class="sr-only">Taille de l’image</span>
+            <select id="image-size" aria-label="Taille de l’image"><option value="">Auto</option></select><span aria-hidden="true">▾</span></label>
+          <button id="access-badge" class="access-badge" title="Réglages">
             <span class="ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 5.6v5.2c0 4.6 3 8 7 10.2 4-2.2 7-5.6 7-10.2V5.6Z"/><path d="m9.2 11.8 2 2 3.6-4"/></svg></span><span class="access-txt">Accès complet</span></button>
           <span class="bar-sep" aria-hidden="true"></span>
           <span class="bar-spacer" aria-hidden="true"></span>
@@ -582,12 +667,13 @@ body.guest-mode #guest-quota-top{display:inline-flex}
               <option value="max">Max</option>
             </select><span aria-hidden="true">▾</span></label>
           <button id="model-btn" class="model-btn" aria-haspopup="dialog" title="Choisir le modèle IA">
+            <span id="model-btn-logo" aria-hidden="true"></span>
             <span id="model-btn-name">cartel/qwen4-35b-a3b-uncensored</span>
             <span class="dot-sep" aria-hidden="true">·</span>
             <span id="model-btn-badge" class="model-badge free">gratuit</span>
             <span aria-hidden="true">▾</span>
           </button>
-          <label class="effort-wrap"><span class="sr-only">Effort de raisonnement</span>
+          <label class="effort-wrap reasoning-effort-wrap"><span class="sr-only">Effort de raisonnement</span>
             <select id="effort-select" aria-label="Effort de raisonnement">
               <option value="low">Faible</option>
               <option value="medium">Moyen</option>
@@ -620,6 +706,11 @@ body.guest-mode #guest-quota-top{display:inline-flex}
       <div class="composer-bar">
         <button id="side-attach" class="bar-btn plus-btn" title="Joindre une image (modèles vision)" aria-label="Joindre une image au chat latéral">+</button>
         <input id="side-file-input" type="file" accept="image/*" hidden>
+        <button id="side-btn-image-mode" class="image-mode-btn" type="button" aria-pressed="false" title="Générer une image" aria-label="Générer une image dans le chat latéral"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17 4.5-4.5 3 3L16 12l3 3"/></svg><span>Image</span></button>
+        <button id="side-btn-project-mode" class="project-mode-btn" type="button" aria-pressed="false" title="Créer ou modifier un projet ZIP" aria-label="Créer ou modifier un projet ZIP dans le chat latéral"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 10v6M9.5 13.5 12 16l2.5-2.5"/></svg><span>Projet ZIP</span></button>
+        <input id="side-project-file-input" type="file" multiple accept=".zip,.txt,.md,.markdown,.json,.jsonc,.html,.htm,.css,.scss,.sass,.less,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.rb,.php,.java,.kt,.kts,.swift,.go,.rs,.c,.h,.cpp,.hpp,.cs,.sh,.bash,.zsh,.ps1,.yml,.yaml,.toml,.ini,.cfg,.conf,.xml,.svg,.sql,.csv,.tsv" hidden>
+        <label class="effort-wrap image-size-wrap" id="side-image-size-wrap" hidden><span class="sr-only">Taille de l’image latérale</span>
+          <select id="side-image-size" aria-label="Taille de l’image latérale"><option value="">Auto</option></select><span aria-hidden="true">▾</span></label>
         <label class="effort-wrap provider-wrap"><span class="sr-only">Accès du chat latéral</span>
           <select id="side-provider-select" aria-label="Accès du chat latéral" title="Accès latéral">
             <option value="standard" selected>Standard</option>
@@ -627,9 +718,10 @@ body.guest-mode #guest-quota-top{display:inline-flex}
             <option value="max">Max</option>
           </select><span aria-hidden="true">▾</span></label>
         <button id="side-model-btn" class="model-btn small" aria-haspopup="dialog" title="Modèle du chat latéral">
+          <span id="side-model-logo" aria-hidden="true"></span>
           <span id="side-model-name">cartel/qwen4-35b-a3b-uncensored</span><span aria-hidden="true">▾</span>
         </button>
-        <label class="effort-wrap"><span class="sr-only">Effort du chat latéral</span>
+        <label class="effort-wrap reasoning-effort-wrap"><span class="sr-only">Effort du chat latéral</span>
           <select id="side-effort" aria-label="Effort du chat latéral">
             <option value="low">Faible</option>
             <option value="medium">Moyen</option>
@@ -660,6 +752,8 @@ body.guest-mode #guest-quota-top{display:inline-flex}
       <button class="chip" data-filter="free">Gratuits</button>
       <button class="chip" data-filter="vision">Vision</button>
       <button class="chip" data-filter="reasoning">Raisonnement</button>
+      <button class="chip" data-filter="image">Image</button>
+      <button class="chip" data-filter="files">Fichiers</button>
       <select id="family-filter" aria-label="Filtrer par famille"><option value="">Toutes les familles</option></select>
       <button id="btn-refresh-models" class="chip" title="Recharger la liste des modèles">↻ Actualiser</button>
     </div>
@@ -667,19 +761,14 @@ body.guest-mode #guest-quota-top{display:inline-flex}
   </div>
 </div>
 
-<!-- Réglages clés API : une clé par accès -->
-<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Clés API Cartel Standard, Cartel Pro et Cartel Max">
+<!-- Réglages -->
+<div id="settings-modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Réglages">
   <div class="modal-card">
-    <div class="modal-head"><h2>Clés API</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
-    <p class="muted">Une clé par accès, stockée uniquement dans ce navigateur
-      (localStorage), jamais affichée en clair après saisie. Les trois accès
-      passent par le serveur de cette app, qui transmet ta clé sans la stocker
-      ni la journaliser. Pense à les ressaisir sur chaque appareil.</p>
+    <div class="modal-head"><h2>Réglages</h2><button class="icon-btn" data-close aria-label="Fermer">✕</button></div>
+    <p class="muted">Cartel Standard, Cartel Pro et Cartel Max.</p>
     <section class="key-section" aria-label="Clé API Cartel Standard">
       <h3>Cartel Standard</h3>
-      <p class="muted">Première clé d’accès configurée dans Cartel AI. Les modèles
-        marqués gratuits dans le sélecteur ne demandent pas de solde ; les
-        autres sont facturés selon ton compte.</p>
+
       <label class="field"><span>Clé API Cartel Standard</span>
         <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Colle ta clé ici">
       </label>
@@ -693,9 +782,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
     <hr>
     <section class="key-section" aria-label="Clé API Cartel Pro">
       <h3>Cartel Pro</h3>
-      <p class="muted">Seconde clé d’accès configurée dans Cartel AI. Les modèles affichés sont
-        uniquement ceux accessibles avec ta clé ; prix et contexte seulement
-        s’ils sont connus.</p>
+
       <label class="field"><span>Clé API Cartel Pro</span>
         <input id="pro-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Colle ta clé ici">
       </label>
@@ -709,10 +796,7 @@ body.guest-mode #guest-quota-top{display:inline-flex}
     <hr>
     <section class="key-section" aria-label="Clé API Cartel Max">
       <h3>Cartel Max</h3>
-      <p class="muted">Troisième clé d’accès : 105 modèles gratuits pendant la
-        période de lancement, jusqu’au 1er janvier 2027 (facturation ensuite,
-        limites gratuites non publiées). Colle ta clé, puis choisis Max dans la
-        barre de saisie.</p>
+      <p class="muted">105 modèles.</p>
       <label class="field"><span>Clé API Cartel Max</span>
         <input id="max-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Colle ta clé ici">
       </label>
@@ -765,6 +849,6 @@ body.guest-mode #guest-quota-top{display:inline-flex}
   </form>
 </div>
 
-<script src="/app.js?v=19"></script>
+<script src="/app.js?v=22"></script>
 </body>
 </html>
