@@ -27,7 +27,7 @@ const { URL } = require('url');
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 3000);
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 const NO_CACHE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate',
   Pragma: 'no-cache',
@@ -449,6 +449,24 @@ function neutralUpstreamError(status, access) {
   if (status === 504) return [504, 'Délai dépassé côté service. Réessaie, ou choisis un modèle plus rapide.', 'upstream_timeout'];
   return [502, 'Service indisponible pour le moment. Réessaie dans un moment ou change de modèle.', 'upstream_error'];
 }
+// Dernier échec Cartel Pro, diagnostic admin uniquement : statut et code
+// neutre, jamais la clé, le contenu du message ni la réponse amont brute.
+let lastProFailure = null;
+function noteProFailure(status, scope) {
+  const code = Number(status) || 502;
+  lastProFailure = {
+    status: code,
+    code: neutralUpstreamError(code, 'pro')[2],
+    scope: scope === 'guest' ? 'guest' : (scope === 'models' ? 'models' : 'owner'),
+    at: Date.now(),
+  };
+}
+function clearProFailure() { lastProFailure = null; }
+function messagesHaveImage(messages) {
+  return Array.isArray(messages) && messages.some((message) =>
+    message && Array.isArray(message.content) &&
+    message.content.some((part) => part && part.type === 'image_url'));
+}
 function retryAfterHeader(value) {
   const seconds = Math.floor(Number(value));
   if (!Number.isFinite(seconds) || seconds <= 0) return null;
@@ -677,7 +695,7 @@ function readBody(req, limit) {
   });
 }
 
-function sanitizeOwnerPayload(payload, upstreamModel) {
+function sanitizeOwnerPayload(payload, upstreamModel, access) {
   const messages = validateGuestMessages(payload.messages);
   if (!messages) return null;
   const clean = {
@@ -685,14 +703,24 @@ function sanitizeOwnerPayload(payload, upstreamModel) {
     messages,
     stream: payload.stream !== false,
   };
-  if (clean.stream) clean.stream_options = { include_usage: true };
-  if (typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
+  // Cartel Pro v16.1 : documentation relue le 2026-12-28. Seuls model,
+  // messages, stream et max_tokens sont envoyés. temperature,
+  // reasoning_effort, top_p et stream_options sont retirés : certains
+  // modèles Pro les refusent en 400 et aucun réglage d'effort n'est
+  // documenté. L'usage final est ajouté automatiquement en streaming.
+  // Standard et Max conservent leurs paramètres existants.
+  if (access !== 'pro' && clean.stream) {
+    clean.stream_options = { include_usage: true };
+  }
+  if (access !== 'pro' &&
+      typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
     clean.temperature = Math.min(2, Math.max(0, payload.temperature));
   }
   if (Number.isInteger(payload.max_tokens) && payload.max_tokens > 0) {
     clean.max_tokens = Math.min(payload.max_tokens, 200000);
   }
-  if (['low', 'medium', 'high'].includes(payload.reasoning_effort)) {
+  if (access !== 'pro' &&
+      ['low', 'medium', 'high'].includes(payload.reasoning_effort)) {
     clean.reasoning_effort = payload.reasoning_effort;
   }
   return clean;
@@ -785,7 +813,7 @@ async function handleProxy(req, res, kind) {
   if (typeof payload.model !== 'string' || !payload.model.trim() ||
       payload.model.length > 200 ||
       !Array.isArray(payload.messages) ||
-      payload.messages.length < 1 || payload.messages.length > PROXY_MAX_MESSAGES) {
+      payload.messages.length < 1) {
     return sendJsonError(res, 400, 'Requête invalide : modèle et messages requis.', 'bad_request');
   }
   const publicId = payload.model.trim();
@@ -808,30 +836,59 @@ async function handleProxy(req, res, kind) {
       'Modèle inconnu pour cet accès. Recharge la liste des modèles puis réessaie.',
       'unknown_model');
   }
-  const cleanPayload = sanitizeOwnerPayload(payload, upstreamModel);
+  const cleanPayload = sanitizeOwnerPayload(payload, upstreamModel, access);
   if (!cleanPayload) {
     return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
   }
-  const upstreamReq = requestUpstreamWithKey(access, 'chat', key, cleanPayload,
-    (upstreamRes) => {
-      const status = upstreamRes.statusCode || 502;
-      if (status < 200 || status >= 300) {
-        const retryAfter = upstreamRes.headers['retry-after'];
-        upstreamRes.resume();
-        upstreamRes.on('end', () =>
-          sendNeutralUpstreamError(res, status, retryAfter, access));
-        upstreamRes.on('error', () => sendNeutralUpstreamError(res, 502, null, access));
-        return;
-      }
-      relayUpstreamResponse(req, res, upstreamRes, { key, publicId });
+  if (access === 'pro' && messagesHaveImage(cleanPayload.messages)) {
+    return sendJsonError(res, 400,
+      'Les images ne sont pas prises en charge avec Cartel Pro. Envoie le texte seul ou choisis un autre accès.',
+      'pro_images_unsupported');
+  }
+  let upstreamReq = null;
+  const sendOwnerAttempt = (attemptPayload, strippedRetryDone) => {
+    upstreamReq = requestUpstreamWithKey(access, 'chat', key, attemptPayload,
+      (upstreamRes) => {
+        const status = upstreamRes.statusCode || 502;
+        if (status < 200 || status >= 300) {
+          const retryAfter = upstreamRes.headers['retry-after'];
+          upstreamRes.resume();
+          upstreamRes.on('end', () => {
+            // Retry unique avant génération : si un modèle Pro refuse
+            // max_tokens en 400, on réessaie sans ce seul paramètre
+            // optionnel. Aucun contenu n'a été reçu ni affiché.
+            if (access === 'pro' && status === 400 && !strippedRetryDone &&
+                Object.prototype.hasOwnProperty.call(attemptPayload, 'max_tokens') &&
+                !res.destroyed) {
+              const stripped = Object.assign({}, attemptPayload);
+              delete stripped.max_tokens;
+              sendOwnerAttempt(stripped, true);
+              return;
+            }
+            if (access === 'pro') noteProFailure(status, 'owner');
+            sendNeutralUpstreamError(res, status, retryAfter, access);
+          });
+          upstreamRes.on('error', () => {
+            if (access === 'pro') noteProFailure(502, 'owner');
+            sendNeutralUpstreamError(res, 502, null, access);
+          });
+          return;
+        }
+        if (access === 'pro') clearProFailure();
+        relayUpstreamResponse(req, res, upstreamRes, { key, publicId });
+      });
+    upstreamReq.on('error', (err) => {
+      if (res.headersSent) { res.destroy(); return; }
+      const status = err && err.message === 'upstream-timeout' ? 504 : 502;
+      if (access === 'pro') noteProFailure(status, 'owner');
+      sendNeutralUpstreamError(res, status, null, access);
     });
-  upstreamReq.on('error', (err) => {
-    if (res.headersSent) { res.destroy(); return; }
-    sendNeutralUpstreamError(res,
-      err && err.message === 'upstream-timeout' ? 504 : 502, null, access);
+  };
+  sendOwnerAttempt(cleanPayload, false);
+  req.on('aborted', () => { if (upstreamReq) upstreamReq.destroy(); });
+  res.on('close', () => {
+    if (!res.writableEnded && upstreamReq) upstreamReq.destroy();
   });
-  req.on('aborted', () => upstreamReq.destroy());
-  res.on('close', () => { if (!res.writableEnded) upstreamReq.destroy(); });
 }
 
 
@@ -1466,6 +1523,7 @@ async function refreshProCatalog(force) {
         guestModelSummary(raw, 'pro', ids.get(raw.id)), { access: 'pro' }));
       proCatalogCache = { models, checkedAt: Date.now(),
         upstreamStatus: 200, state: 'ok' };
+      clearProFailure();
       lastAccessChecks.pro = { state: 'ok', upstreamStatus: 200,
         authorizedCount: models.length, matchedCount: models.length,
         checkedAt: proCatalogCache.checkedAt };
@@ -1475,6 +1533,7 @@ async function refreshProCatalog(force) {
       // réellement lu, s'il existe, et l'échec reste visible côté admin.
       proCatalogCache = { models: proCatalogCache.models,
         checkedAt: Date.now(), upstreamStatus: status, state: 'fallback' };
+      noteProFailure(status, 'models');
       lastAccessChecks.pro = { state: 'fallback', upstreamStatus: status,
         authorizedCount: proCatalogCache.models.length,
         matchedCount: 0, checkedAt: proCatalogCache.checkedAt };
@@ -1519,6 +1578,10 @@ function accessDiagnostics() {
       if (ENV.proKey && !/^mgw_[A-Za-z0-9_-]{8,}$/.test(ENV.proKey)) {
         message += ' Format de clé inattendu, vérifie la variable serveur.';
       }
+      if (lastProFailure) {
+        message += ' Dernier échec Pro : code ' + lastProFailure.status +
+          ' (' + lastProFailure.code + ').';
+      }
     } else if (!authorized) {
       message = label + ' : non autorisé pour les invités, onglet masqué.';
     } else if (!keyPresent) {
@@ -1542,6 +1605,7 @@ function accessDiagnostics() {
       proAuthorizedGuests,
       keyFormat: access === 'pro' ? configBooleans().proKeyFormat : null,
       lastCheck: check,
+      lastFailure: access === 'pro' ? lastProFailure : null,
     };
   });
 }
@@ -2265,6 +2329,11 @@ async function handleGuest(req, res, pathname) {
     if (!messages) {
       return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
     }
+    if (access === 'pro' && messagesHaveImage(messages)) {
+      return sendJsonError(res, 400,
+        'Les images ne sont pas prises en charge avec Cartel Pro. Envoie le texte seul ou choisis un autre accès.',
+        'pro_images_unsupported');
+    }
     refreshState();
     if (guestMessagesRemaining(guest) <= 0) {
       return sendJsonError(res, 429,
@@ -2300,20 +2369,25 @@ async function handleGuest(req, res, pathname) {
       }
     }
     const requestedTokens = Number(body.max_tokens);
+    // Pro v16.1 : model, messages, stream, max_tokens uniquement.
+    // Standard/Max conservent stream_options, temperature et effort.
     const payload = {
       model: guestUpstreamModel,
       messages,
       stream: body.stream !== false,
-      ...(body.stream !== false ? { stream_options: { include_usage: true } } : {}),
+      ...(access !== 'pro' && body.stream !== false
+        ? { stream_options: { include_usage: true } } : {}),
       max_tokens: Math.max(1, Math.min(
         Number.isInteger(requestedTokens) && requestedTokens > 0
           ? requestedTokens : state.settings.maxOutputTokens,
         state.settings.maxOutputTokens)),
     };
-    if (typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
+    if (access !== 'pro' &&
+        typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
       payload.temperature = Math.min(2, Math.max(0, body.temperature));
     }
-    if (['low', 'medium', 'high'].includes(body.reasoning_effort)) {
+    if (access !== 'pro' &&
+        ['low', 'medium', 'high'].includes(body.reasoning_effort)) {
       payload.reasoning_effort = body.reasoning_effort;
     }
 
@@ -2420,6 +2494,7 @@ async function handleGuest(req, res, pathname) {
     // une seule fois et remboursé seulement en échec final.
     let upstreamReq = null;
     let attempt = 0;
+    let proStrippedRetryDone = false;
     const startAttempt = () => {
       attempt += 1;
       upstreamReq = requestUpstream(access, 'chat', payload, (upstreamRes) => {
@@ -2428,12 +2503,21 @@ async function handleGuest(req, res, pathname) {
         const retryAfter = retryAfterHeader(upstreamRes.headers['retry-after']);
         upstreamRes.resume();
         upstreamRes.on('end', () => {
+          if (access === 'pro' && status === 400 && !proStrippedRetryDone &&
+              Object.prototype.hasOwnProperty.call(payload, 'max_tokens') &&
+              !res.destroyed) {
+            proStrippedRetryDone = true;
+            delete payload.max_tokens;
+            startAttempt();
+            return;
+          }
           if (attempt === 1 && [429, 502, 503, 504].includes(status) &&
               (!retryAfter || Number(retryAfter) <= 2) && !res.destroyed) {
             setTimeout(startAttempt, retryAfter ? Number(retryAfter) * 1000 : 300);
             return;
           }
           finish(true);
+          if (access === 'pro') noteProFailure(status, 'guest');
           const extra = retryAfter ? { 'Retry-After': retryAfter } : {};
           if (status === 429) {
             return sendJsonError(res, 429, access === 'max'
@@ -2451,9 +2535,20 @@ async function handleGuest(req, res, pathname) {
               'Cet accès invité n’est pas configuré correctement côté serveur. Préviens l’administrateur.',
               'guest_access_not_configured', extra);
           }
-          if (status === 400 || status === 403 || status === 404) {
+          if (status === 400) {
+            return sendJsonError(res, 400,
+              'Requête invalide : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.',
+              'upstream_bad_request', extra);
+          }
+          if (status === 403) {
             return sendJsonError(res, 403,
-              'Ce modèle n’est pas disponible avec l’accès invité configuré.', 'upstream_model_unavailable', extra);
+              'Modèle non activé pour cette clé. Choisis un modèle dans la liste autorisée, puis réessaie.',
+              'upstream_forbidden', extra);
+          }
+          if (status === 404) {
+            return sendJsonError(res, 404,
+              'Modèle introuvable. Recharge la liste des modèles puis réessaie.',
+              'upstream_not_found', extra);
           }
           if (status === 413) {
             return sendJsonError(res, 413,
@@ -2476,6 +2571,7 @@ async function handleGuest(req, res, pathname) {
         return;
       }
       upstreamAccepted = true;
+      if (access === 'pro') clearProFailure();
       // Relais nettoyé : usage capté pour le quota, métadonnées amont
       // remplacées par l'identifiant public, aucun en-tête amont transmis.
       relayUpstreamResponse(req, res, upstreamRes, {

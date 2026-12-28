@@ -211,7 +211,7 @@ navigateur.
   client désinscrit tout ancien service worker, vide Cache Storage, appelle
   l’API en `cache: 'no-store'` et recharge une fois un onglet restauré dont
   la version diffère de celle servie, sauf brouillon ou génération en cours.
-  Assets versionnés `?v=18`, meta `v16-pro`, version 2.1.0.
+  Assets versionnés `?v=19`, meta `v16.1-pro`, version 2.1.1.
 - Les réponses invité sont minimisées : un invité ne voit que son nom, son
   quota, son usage et ses modèles autorisés en libellés neutres.
   `GET /api/health` ne renvoie que `ok`, `app` et `version`.
@@ -256,6 +256,15 @@ existe sans l’avoir confirmé dans ton compte.
 - **Cartel Pro** : aucun catalogue inventé ; modèles lus en direct avec la
   clé, via le serveur, prix et capacités seulement s’ils sont réellement
   retournés.
+  Payload Pro strict (v16.1) : seuls `model`, `messages`, `stream` et
+  `max_tokens` valide sont envoyés, propriétaire comme invité autorisé.
+  `temperature`, `reasoning_effort`, `top_p` et `stream_options` sont
+  retirés, aucun réglage d’effort n’étant documenté et certains modèles
+  les refusant en 400. Si `max_tokens` est refusé en 400 avant génération,
+  un seul réessai sans ce paramètre optionnel est fait, quota invité compté
+  une seule fois. Les images sont refusées simplement avec Cartel Pro, leur
+  format n’étant pas documenté. Le diagnostic admin affiche le dernier
+  échec Pro par code, sans clé ni contenu.
 - **Cartel Max** : 105 modèles gratuits pendant la période de lancement,
   jusqu’au 1er janvier 2027, facturation ensuite et limites gratuites non
   publiées. Modèles lus en direct avec la clé via le serveur, catalogue de
@@ -330,7 +339,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 2.1.0
+package.json              npm start / npm test, version 2.1.1
 data/                     Données admin locales, ignorées par Git
 ```
 
