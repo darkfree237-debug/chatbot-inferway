@@ -11,5 +11,5 @@
     "test": "node --test test/guest-admin.test.js"
   },
   "type": "commonjs",
-  "version": "2.1.1"
+  "version": "2.3.0"
 }

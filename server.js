@@ -22,12 +22,13 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { URL } = require('url');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 3000);
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.3.0';
 const NO_CACHE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate',
   Pragma: 'no-cache',
@@ -134,7 +135,36 @@ const STANDARD_CATALOG = [
   id, family, ctx, vision: !!vision, reasoning: !!reasoning, priceIn, priceOut,
   free: id === 'qwen/qwen4-35b-a3b' || id === 'qwen/qwen4-35b-a3b-uncensored',
 }));
-const STANDARD_BY_UPSTREAM_ID = new Map(STANDARD_CATALOG.map((m) => [m.id, m]));
+/* Génération d'image v17, documentation officielle relue le 2026-12-28.
+   Standard : endpoint images documenté, modèles et tailles ci-dessous.
+   Pro : endpoint images documenté, un modèle d'exemple documenté, tailles
+   non documentées. Max : modèles image annoncés « coming soon », pas
+   ouverts aux requêtes et aucun endpoint image documenté ; aucune capacité
+   Max n'est donc activée tant que le catalogue live et la documentation
+   ne l'annoncent pas. La détection live ci-dessous reste générique. */
+const STANDARD_IMAGE_SIZES = ['1024x1024', '1024x768', '768x1024', '1280x720', '720x1280'];
+const STANDARD_IMAGE_RATIOS = ['1:1', '3:2', '2:3', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+const STANDARD_IMAGE_CATALOG = [
+  { id: 'inferway/image-2.1-uncensored', family: 'cartel standard', ctx: '',
+    vision: false, reasoning: false, priceIn: null, priceOut: null, free: false,
+    imageGeneration: true, imageSizes: STANDARD_IMAGE_SIZES },
+  ...['1k', '2k', '4k', '8k'].map((tier) => ({
+    id: 'google/nano-banana-3-' + tier, family: 'google', ctx: '',
+    vision: false, reasoning: false, priceIn: null, priceOut: null, free: false,
+    imageGeneration: true, imageSizes: STANDARD_IMAGE_RATIOS,
+  })),
+];
+const KNOWN_IMAGE_MODELS = {
+  standard: new Map(STANDARD_IMAGE_CATALOG.map((m) => [m.id, m])),
+  pro: new Map([['kira-3.0-image', {
+    id: 'kira-3.0-image', family: 'cartel pro', ctx: '', vision: false,
+    reasoning: false, priceIn: null, priceOut: null, free: false,
+    imageGeneration: true, imageSizes: [],
+  }]]),
+  max: new Map(),
+};
+const STANDARD_BY_UPSTREAM_ID = new Map(
+  [...STANDARD_CATALOG, ...STANDARD_IMAGE_CATALOG].map((m) => [m.id, m]));
 // Mapping dynamique des modèles lus en direct (surtout Cartel Pro) :
 // clé = accès + empreinte de la clé (jamais la clé) + identifiant public.
 const modelMappingCache = new Map();
@@ -175,7 +205,8 @@ function publicModelId(upstreamId) {
   return publicModelIds([upstreamId]).get(upstreamId);
 }
 const STANDARD_BY_PUBLIC_ID = new Map(
-  [...publicModelIds(STANDARD_CATALOG.map((m) => m.id)).entries()]
+  [...publicModelIds([...STANDARD_CATALOG, ...STANDARD_IMAGE_CATALOG]
+    .map((m) => m.id)).entries()]
     .map(([upstreamId, publicId]) => [publicId, upstreamId]));
 /* Catalogue Cartel Max vérifié le 2026-12-26 sur la documentation publique
    du service : 105 modèles texte gratuits pendant la période de lancement
@@ -348,6 +379,51 @@ function fmtCtx(value) {
   if (n >= 1e3) return Math.round(n / 1e3) + 'K';
   return String(n);
 }
+function cleanImageSizes(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((x) => String(x || '').trim())
+    .filter((x) => /^(?:\d{2,5}x\d{2,5}|\d{1,2}:\d{1,2})$/.test(x)))].slice(0, 24);
+}
+function imageCapability(raw, access, upstreamId) {
+  const known = KNOWN_IMAGE_MODELS[access] &&
+    KNOWN_IMAGE_MODELS[access].get(upstreamId);
+  if (known) return { imageGeneration: true, imageSizes: known.imageSizes.slice() };
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const lists = [];
+  const pushList = (value) => { if (Array.isArray(value)) lists.push(value.map(String)); };
+  pushList(source.capabilities);
+  pushList(source.features);
+  pushList(source.tags);
+  pushList(source.output_modalities);
+  pushList(source.modalities);
+  if (source.architecture && typeof source.architecture === 'object') {
+    pushList(source.architecture.output_modalities);
+    pushList(source.architecture.modalities);
+  }
+  const words = lists.flat().map((x) => x.toLowerCase());
+  const typeText = [source.type, source.category, source.kind, source.task,
+    source.modality, source.output_modality]
+    .filter((x) => typeof x === 'string').join(' ').toLowerCase();
+  let detected = null;
+  if (source.image_generation === true || source.supports_image_generation === true ||
+      source.imageGeneration === true || source.generates_images === true ||
+      words.some((x) => /image[_ -]?(generation|output)|text[_ -]?to[_ -]?image|generate[_ -]?image/.test(x)) ||
+      /(?:image[_ -]?(generation|output)|text[_ -]?to[_ -]?image)/.test(typeText)) {
+    detected = true;
+  } else if (source.image_generation === false ||
+      source.supports_image_generation === false ||
+      source.imageGeneration === false) {
+    detected = false;
+  } else if (Array.isArray(source.output_modalities) ||
+      (source.architecture && Array.isArray(source.architecture.output_modalities))) {
+    detected = words.some((x) => x === 'image');
+  }
+  const sizes = cleanImageSizes(source.image_sizes || source.supported_sizes ||
+    source.sizes || source.aspect_ratios || source.image_aspect_ratios ||
+    (source.image && typeof source.image === 'object'
+      ? (source.image.sizes || source.image.aspect_ratios) : null));
+  return { imageGeneration: detected, imageSizes: sizes };
+}
 function publicModelSummary(raw, access, publicId) {
   const upstreamId = typeof raw === 'string' ? raw : String((raw && raw.id) || '');
   const known = access === 'standard' ? STANDARD_BY_UPSTREAM_ID.get(upstreamId)
@@ -375,6 +451,7 @@ function publicModelSummary(raw, access, publicId) {
   else if (caps) reasoning = caps.some((x) => /reason/i.test(x));
   const ctxRaw = source.context_length ?? source.context_window ??
     source.max_context_tokens ?? source.max_context ?? source.ctx ?? source.context;
+  const imageCap = imageCapability(raw, access, upstreamId);
   const id = publicId || publicModelId(upstreamId);
   return {
     id,
@@ -383,11 +460,49 @@ function publicModelSummary(raw, access, publicId) {
     ctx: fmtCtx(ctxRaw) || (known ? known.ctx : ''),
     vision,
     reasoning,
+    imageGeneration: imageCap.imageGeneration,
+    imageSizes: imageCap.imageSizes,
+    files: imageCap.imageGeneration !== true,
     priceIn,
     priceOut,
     free: source.free === true || (known ? known.free : false) ||
       (priceIn === 0 && priceOut === 0),
+    logo: modelLogoKey(raw, upstreamId,
+      known ? known.family : cleanFamily(source.owned_by, upstreamId, access)),
   };
+}
+/* Logo par famille auteur du modèle (v17.1) : seule une clé de logo
+   neutre part vers le navigateur, jamais l'identifiant amont. Le client
+   contient les tracés intégrés localement, aucun appel externe. */
+function modelLogoKey(raw, upstreamId, family) {
+  const text = (String(family || '') + ' ' + String(upstreamId || '')).toLowerCase();
+  const rules = [
+    [/claude/, 'claude'], [/anthropic/, 'anthropic'],
+    [/nano-banana|gemini/, 'gemini'], [/gemma|google/, 'google'],
+    [/gpt|chatgpt|openai|\bo[134]\b/, 'openai'],
+    [/llama|meta|muse/, 'meta'], [/qwen|qwq/, 'qwen'],
+    [/deepseek/, 'deepseek'],
+    [/mistral|mixtral|codestral|devstral|magistral|ministral/, 'mistral'],
+    [/grok|xai|x-ai/, 'xai'], [/kimi|moonshot/, 'kimi'],
+    [/glm|z-ai|zai-org|zdotai/, 'glm'],
+    [/cohere|command|north-mini|coherelabs/, 'cohere'],
+    [/nvidia|nemotron/, 'nvidia'], [/microsoft|phi-/, 'microsoft'],
+    [/flux|black-forest/, 'flux'], [/perplexity|sonar/, 'perplexity'],
+    [/minimax/, 'minimax'], [/xiaomi|mimo/, 'xiaomi'],
+    [/ibm|granite/, 'ibm'], [/bytedance|seed|ui-tars/, 'bytedance'],
+    [/paddle|ocr-vl/, 'paddle'], [/stability|stable-diffusion|sdxl/, 'stability'],
+    [/allenai|olmo|tulu/, 'allen'], [/internlm/, 'internlm'],
+    [/openbmb|minicpm/, 'openbmb'], [/nanbeige/, 'nanbeige'],
+    [/ornith/, 'ornith'], [/venice|dolphin/, 'venice'],
+    [/recursive|flint/, 'recursive'], [/radix/, 'radix'],
+    [/dots/, 'dots'], [/sao10k|lunaris/, 'sao'],
+    [/huihui/, 'huihui'], [/davidau/, 'davidau'],
+    [/empero/, 'empero'], [/edama|third-intelligence/, 'edama'],
+    [/servicenow|apriel/, 'servicenow'], [/huggingface/, 'huggingface'],
+    [/\bifm\b|k2-horizon/, 'ifm'],
+  ];
+  for (const [pattern, key] of rules) if (pattern.test(text)) return key;
+  return null;
 }
 function guestModelSummary(raw, access, publicId) {
   const summary = publicModelSummary(raw, access, publicId);
@@ -435,11 +550,11 @@ function scrubPublicText(text, key) {
   return out;
 }
 function neutralUpstreamError(status, access) {
-  if (status === 400) return [400, 'Requête invalide : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.', 'upstream_bad_request'];
-  if (status === 401) return [401, 'Clé API invalide ou inconnue. Vérifie ta clé puis réessaie.', 'upstream_unauthorized'];
-  if (status === 402) return [402, 'Solde ou crédit insuffisant pour cette demande. Vérifie ton compte ou change de modèle.', 'upstream_payment_required'];
-  if (status === 403) return [403, 'Modèle non activé pour cette clé. Choisis un modèle dans la liste de ton compte, puis réessaie.', 'upstream_forbidden'];
-  if (status === 404) return [404, 'Modèle introuvable. Recharge la liste des modèles puis réessaie.', 'upstream_not_found'];
+  if (status === 400) return [400, 'Demande refusée. Choisis un autre modèle.', 'upstream_bad_request'];
+  if (status === 401) return [401, 'Accès refusé. Vérifie les réglages.', 'upstream_unauthorized'];
+  if (status === 402) return [402, 'Crédit insuffisant. Choisis un autre modèle.', 'upstream_payment_required'];
+  if (status === 403) return [403, 'Modèle indisponible. Choisis un autre modèle.', 'upstream_forbidden'];
+  if (status === 404) return [404, 'Modèle introuvable. Choisis un autre modèle.', 'upstream_not_found'];
   if (status === 413) return [413, 'Requête trop volumineuse. Raccourcis la conversation ou l’image puis réessaie.', 'upstream_too_large'];
   if (status === 429) return [429, access === 'max'
     ? 'Limite gratuite ou surcharge temporaire atteinte sur Cartel Max. Attends un peu puis réessaie, ou change de modèle.'
@@ -807,6 +922,73 @@ async function handleProxy(req, res, kind) {
       data.push(publicModelSummary(raw, access, ids.get(raw.id)));
     }
     return sendJson(res, 200, { data, source: 'live' });
+  }
+
+  if (kind === 'image') {
+    try {
+      const resolved = await resolveOwnerImageModel(access, key, payload.model);
+      const request = validateImageRequest(access, payload, resolved.summary);
+      if (activeOwnerImages >= 5) {
+        return sendJsonError(res, 429,
+          'Trop de générations d’image en cours. Réessaie dans un moment.',
+          'image_concurrency_limit', { 'Retry-After': '15' });
+      }
+      activeOwnerImages += 1;
+      try {
+        const result = await callImageUpstream(access, key,
+          resolved.upstreamId, request.prompt, request.size, resolved.publicId);
+        return sendJson(res, 200, result);
+      } finally {
+        activeOwnerImages = Math.max(0, activeOwnerImages - 1);
+      }
+    } catch (err) {
+      if (access === 'pro' && err && err.status) noteProFailure(err.status, 'owner');
+      return sendImageError(res, err, access, false);
+    }
+  }
+
+  if (kind === 'project') {
+    try {
+      const request = validateProjectRequest(payload);
+      const publicId = request.model;
+      let upstreamModel = resolvePublicModel(access, key, publicId);
+      let summary = null;
+      if (!upstreamModel) {
+        const rawModels = await fetchUpstreamModelsRaw(access, key);
+        const ids = rememberModelMappings(access, key,
+          rawModels.map((m) => m && typeof m.id === 'string' ? m.id : '').filter(Boolean));
+        upstreamModel = resolvePublicModel(access, key, publicId);
+        const raw = rawModels.find((m) => ids.get(m.id) === publicId);
+        if (raw) summary = publicModelSummary(raw, access, publicId);
+      } else {
+        summary = publicModelSummary(upstreamModel, access, publicId);
+      }
+      if (!upstreamModel) {
+        throw projectError(400,
+          'Modèle inconnu pour cet accès. Recharge la liste des modèles puis réessaie.',
+          'unknown_model');
+      }
+      if (summary && summary.imageGeneration === true) {
+        throw projectError(400,
+          'Ce modèle génère des images. Choisis un modèle de discussion pour créer un projet.',
+          'project_model_unsupported');
+      }
+      if (activeOwnerProjects >= 3) {
+        throw projectError(429,
+          'Trop de projets en cours. Réessaie dans un moment.',
+          'project_concurrency_limit', '15');
+      }
+      activeOwnerProjects += 1;
+      try {
+        const result = await generateProject(access, key, upstreamModel, publicId, request);
+        return sendJson(res, 200, result);
+      } finally {
+        activeOwnerProjects = Math.max(0, activeOwnerProjects - 1);
+      }
+    } catch (err) {
+      if (access === 'pro' && err && err.status) noteProFailure(err.status, 'owner');
+      return sendProjectError(res, err, access, false);
+    }
   }
 
   // Chat : identifiant public résolu côté serveur, jamais relayé tel quel.
@@ -1248,6 +1430,16 @@ if (GUEST_CONFIGURED && !state.dataError && !state.guestCodeHash) {
     state.dataError = true;
   }
 }
+function verifyPersistedGuest(guestId, expected) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const stored = Array.isArray(parsed.guests)
+      ? parsed.guests.find((g) => g && g.id === guestId) : null;
+    if (!stored) return false;
+    return Object.entries(expected || {}).every(([key, value]) =>
+      stored[key] === value);
+  } catch { return false; }
+}
 function guestReady() {
   return GUEST_CONFIGURED && !state.dataError && Boolean(state.guestCodeHash);
 }
@@ -1492,9 +1684,15 @@ let proCatalogCache = {
   models: [], checkedAt: 0, upstreamStatus: null, state: 'unchecked',
 };
 let proCatalogRefreshPromise = null;
+function guestProPersonAllowed(guest) {
+  return Boolean(guest && guest.kind === 'named' && guest.proAllowed === true);
+}
 function guestProAllowed(guest) {
-  return Boolean(guest && guest.kind === 'named' &&
-    guest.proAllowed === true && state.settings.allowedAccess.pro && ENV.proKey);
+  return Boolean(guestProPersonAllowed(guest) &&
+    state.settings.allowedAccess.pro && ENV.proKey);
+}
+function guestProReady(guest) {
+  return guestProAllowed(guest) && proCatalogCache.models.length > 0;
 }
 async function refreshProCatalog(force) {
   if (!ENV.proKey) {
@@ -1504,6 +1702,12 @@ async function refreshProCatalog(force) {
   }
   if (!force && proCatalogCache.state === 'ok' &&
       Date.now() - proCatalogCache.checkedAt < PRO_CATALOG_TTL_MS) {
+    return proCatalogCache;
+  }
+  // Échec récent : on ne martèle pas l'amont à chaque heartbeat, mais
+  // l'état d'indisponibilité reste transmis à l'invité autorisé.
+  if (!force && proCatalogCache.state === 'fallback' &&
+      Date.now() - proCatalogCache.checkedAt < 60 * 1000) {
     return proCatalogCache;
   }
   if (proCatalogRefreshPromise) return proCatalogRefreshPromise;
@@ -1560,48 +1764,52 @@ function accessDiagnostics() {
     if (access === 'pro' && authorized && keyPresent) {
       if (proCatalogCache.state === 'ok' && models.length) {
         visible = true;
-        message = label + ' : ' + models.length +
-          ' modèles lus en direct, visibles seulement par les personnes ' +
-          'autorisées (' + proAuthorizedGuests + ').';
+        message = label + ' : ' + models.length + ' modèles, ' +
+          proAuthorizedGuests + ' personne' +
+          (proAuthorizedGuests > 1 ? 's autorisées.' : ' autorisée.');
       } else if (proCatalogCache.state === 'fallback') {
-        visible = models.length > 0;
-        message = label + ' : liste en direct en échec (code ' +
-          proCatalogCache.upstreamStatus + ')' +
-          (models.length
-            ? ', dernier catalogue lu conservé pour les personnes autorisées.'
-            : ', aucun modèle Pro affiché tant que la liste ne répond pas.');
+        visible = true;
+        message = label + ' : indisponible (code ' +
+          proCatalogCache.upstreamStatus + '), ' + proAuthorizedGuests +
+          ' personne' + (proAuthorizedGuests > 1 ? 's autorisées.' : ' autorisée.');
       } else {
-        message = label + ' : clé présente, liste pas encore vérifiée. ' +
-          'Utilise « Tester la connexion Pro » ; seuls les invités ' +
-          'autorisés individuellement verront Pro.';
+        visible = true;
+        message = label + ' : clique « Tester Cartel Pro ».';
       }
       if (ENV.proKey && !/^mgw_[A-Za-z0-9_-]{8,}$/.test(ENV.proKey)) {
-        message += ' Format de clé inattendu, vérifie la variable serveur.';
+        message += ' Format de clé inattendu.';
       }
       if (lastProFailure) {
         message += ' Dernier échec Pro : code ' + lastProFailure.status +
           ' (' + lastProFailure.code + ').';
       }
     } else if (!authorized) {
-      message = label + ' : non autorisé pour les invités, onglet masqué.';
+      message = label + ' : désactivé pour les invités.';
+      visible = access === 'pro' && proAuthorizedGuests > 0;
     } else if (!keyPresent) {
-      message = label + ' : autorisé mais clé serveur absente, onglet masqué chez les invités.';
+      message = access === 'pro'
+        ? label + ' : clé absente. Ajoute-la dans Altare puis redéploie.'
+        : label + ' : clé absente.';
+      visible = access === 'pro' && proAuthorizedGuests > 0;
     } else if (!models.length) {
-      message = label + ' : autorisé mais aucun modèle dans la liste, onglet masqué chez les invités.';
+      message = label + ' : aucun modèle.';
     } else {
       visible = true;
-      message = label + ' : visible chez les invités, ' + models.length +
-        (models.length > 1 ? ' modèles autorisés.' : ' modèle autorisé.');
+      message = label + ' : ' + models.length +
+        (models.length > 1 ? ' modèles.' : ' modèle.');
       if (check && check.state === 'fallback') {
-        message += ' La liste en direct a échoué (code ' + check.upstreamStatus +
-          '), les modèles autorisés restent affichés ; un message peut échouer tant que la clé ou le modèle n’est pas accepté.';
+        message += ' Indisponible (code ' + check.upstreamStatus + ').';
       } else if (check && check.state === 'different') {
-        message += ' La liste en direct ne contient pas les modèles autorisés, ils restent affichés ; un message peut échouer tant que le modèle n’est pas accepté.';
+        message += ' Certains modèles sont indisponibles.';
       }
     }
     return {
       access, label, authorized, keyPresent,
       modelsCount: models.length, visible, message,
+      ready: access === 'pro'
+        ? Boolean(authorized && keyPresent && models.length) : visible,
+      catalogState: access === 'pro' ? proCatalogCache.state : null,
+      upstreamStatus: access === 'pro' ? proCatalogCache.upstreamStatus : null,
       proAuthorizedGuests,
       keyFormat: access === 'pro' ? configBooleans().proKeyFormat : null,
       lastCheck: check,
@@ -1627,6 +1835,37 @@ function authorizedGuestModels(guest) {
   }
   return models;
 }
+/* État d'accès transmis à cet invité uniquement (v17.1). Une personne
+   nommée autorisée Pro voit toujours l'onglet Pro : prêt avec ses
+   modèles, ou indisponible temporairement en mots simples si le serveur
+   est incomplet (clé absente, accès global coupé, catalogue en échec).
+   Aucun détail de configuration ne part vers l'invité ; le diagnostic
+   précis reste au dashboard. Non autorisé et code commun : rien. */
+function guestAccessState(guest) {
+  const models = authorizedGuestModels(guest);
+  const count = (access) => models.filter((m) => m.access === access).length;
+  const proPerson = guestProPersonAllowed(guest);
+  const proModels = guestProAllowed(guest) ? count('pro') : 0;
+  const proReady = proModels > 0 && proCatalogCache.state === 'ok';
+  const proDegraded = proModels > 0 && proCatalogCache.state !== 'ok';
+  return {
+    standard: { available: count('standard') > 0, modelsCount: count('standard') },
+    pro: {
+      authorized: proPerson,
+      available: proModels > 0,
+      state: !proPerson ? 'not_authorized'
+        : (proReady ? 'ready' : (proDegraded ? 'degraded' : 'unavailable')),
+      modelsCount: proModels,
+      message: proPerson && !proReady
+        ? 'Cartel Pro est temporairement indisponible. Réessaie dans un moment.'
+        : '',
+    },
+    max: { available: count('max') > 0, modelsCount: count('max') },
+  };
+}
+async function ensureGuestProCatalog(guest) {
+  if (guestProAllowed(guest)) await refreshProCatalog(false);
+}
 function guestSessionPayload(guest) {
   if (!guest) {
     return {
@@ -1639,6 +1878,7 @@ function guestSessionPayload(guest) {
     available: Boolean(state.settings.guestEnabled),
     guest: guestSelfSummary(guest),
     models: authorizedGuestModels(guest),
+    accesses: guestAccessState(guest),
   };
 }
 function guestSummary(guest) {
@@ -1785,31 +2025,22 @@ function testUpstreamBase() {
 }
 function upstreamUrl(access, kind) {
   const testBase = testUpstreamBase();
-  const suffix = kind === 'models' ? '/models' : '/chat/completions';
+  const suffix = kind === 'models' ? '/models'
+    : (kind === 'image' ? '/images/generations' : '/chat/completions');
   if (testBase) {
     const basePath = testBase.pathname.replace(/\/+$/, '');
     return new URL(testBase.origin + basePath + suffix);
   }
-  if (access === 'pro') {
-    return new URL(kind === 'models'
-      ? 'https://api.rev9.top/v1/models'
-      : 'https://api.rev9.top/v1/chat/completions');
-  }
-  if (access === 'max') {
-    return new URL(kind === 'models'
-      ? 'https://api.hub.sybil.com/v1/models'
-      : 'https://api.hub.sybil.com/v1/chat/completions');
-  }
-  return new URL(kind === 'models'
-    ? 'https://api.inferway.ai/v1/models'
-    : 'https://api.inferway.ai/v1/chat/completions');
+  if (access === 'pro') return new URL('https://api.rev9.top/v1' + suffix);
+  if (access === 'max') return new URL('https://api.hub.sybil.com/v1' + suffix);
+  return new URL('https://api.inferway.ai/v1' + suffix);
 }
 function upstreamKey(access) {
   if (access === 'pro') return ENV.proKey;
   if (access === 'max') return ENV.maxKey;
   return ENV.standardKey;
 }
-function requestUpstreamWithKey(access, kind, key, payload, callback) {
+function requestUpstreamWithKey(access, kind, key, payload, callback, extraHeaders) {
   const target = upstreamUrl(access, kind);
   const body = payload ? Buffer.from(JSON.stringify(payload), 'utf8') : null;
   const transport = target.protocol === 'http:' ? http : https;
@@ -1821,11 +2052,12 @@ function requestUpstreamWithKey(access, kind, key, payload, callback) {
     method: kind === 'models' ? 'GET' : 'POST',
     headers: Object.assign(
       { Authorization: 'Bearer ' + key, Accept: 'application/json, text/event-stream' },
-      body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {}),
+      body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {},
+      extraHeaders || {}),
     // Aucune redirection n'est suivie : une réponse 3xx amont est traitée
     // comme une erreur neutre, sans relais vers une autre destination.
   }, callback);
-  upstreamReq.setTimeout(kind === 'models' ? 30000 : 180000, () => {
+  upstreamReq.setTimeout(kind === 'models' ? 30000 : (kind === 'image' ? 310000 : 180000), () => {
     upstreamReq.destroy(new Error('upstream-timeout'));
   });
   if (body) upstreamReq.write(body);
@@ -1878,6 +2110,856 @@ function fetchUpstreamModelsRaw(access, key) {
     });
   });
 }
+/* ---------------- Génération d'image v17 ----------------
+   Même origine uniquement. Le navigateur ne reçoit jamais l'URL amont :
+   l'image revient en data URL après validation du type et de la taille.
+   Standard et Pro ont un endpoint image documenté. Max reste fermé tant
+   que ses modèles image sont « coming soon » sans endpoint documenté. */
+let activeOwnerImages = 0;
+function imageError(status, message, code, retryAfter) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  err.retryAfter = retryAfter || null;
+  return err;
+}
+function assertImageAccessAvailable(access, summary) {
+  if (access === 'max') {
+    throw imageError(503,
+      'La génération d’image n’est pas encore disponible sur Cartel Max.',
+      'image_access_unavailable');
+  }
+  if (!summary || summary.imageGeneration !== true) {
+    throw imageError(400,
+      'Ce modèle ne génère pas d’images. Choisis un modèle avec le badge Image.',
+      'image_model_unsupported');
+  }
+}
+function knownImageUpstreamId(access, publicId) {
+  if (access === 'standard') {
+    const upstreamId = STANDARD_BY_PUBLIC_ID.get(publicId);
+    return upstreamId && KNOWN_IMAGE_MODELS.standard.has(upstreamId)
+      ? upstreamId : null;
+  }
+  if (access === 'pro' && publicModelId('kira-3.0-image') === publicId) {
+    return 'kira-3.0-image';
+  }
+  return null;
+}
+async function resolveOwnerImageModel(access, key, publicIdRaw) {
+  const publicId = typeof publicIdRaw === 'string' ? publicIdRaw.trim() : '';
+  if (!publicId || publicId.length > 200) {
+    throw imageError(400, 'Choisis d’abord un modèle Image.', 'bad_request');
+  }
+  let rawModels = null;
+  let fetchError = null;
+  try {
+    rawModels = await fetchUpstreamModelsRaw(access, key);
+  } catch (err) { fetchError = err; }
+  if (rawModels) {
+    const ids = rememberModelMappings(access, key,
+      rawModels.map((m) => m.id).filter(Boolean));
+    const raw = rawModels.find((m) => ids.get(m.id) === publicId);
+    if (raw) {
+      const summary = publicModelSummary(raw, access, publicId);
+      assertImageAccessAvailable(access, summary);
+      return { upstreamId: raw.id, publicId, summary };
+    }
+  }
+  const knownUpstreamId = knownImageUpstreamId(access, publicId);
+  if (knownUpstreamId) {
+    const summary = publicModelSummary(knownUpstreamId, access, publicId);
+    assertImageAccessAvailable(access, summary);
+    return { upstreamId: knownUpstreamId, publicId, summary };
+  }
+  if (fetchError && ![400, 401, 402, 403, 404, 429].includes(fetchError.status)) {
+    throw imageError(502,
+      'Liste des modèles indisponible pour le moment. Réessaie dans un moment.',
+      'upstream_unavailable', fetchError.retryAfter);
+  }
+  if (fetchError) {
+    const [status, message, code] = neutralUpstreamError(fetchError.status, access);
+    throw imageError(status, message, code, fetchError.retryAfter);
+  }
+  throw imageError(400,
+    'Modèle inconnu pour cet accès. Recharge la liste des modèles puis réessaie.',
+    'unknown_model');
+}
+async function resolveGuestImageModel(guest, access, publicIdRaw) {
+  const publicId = typeof publicIdRaw === 'string' ? publicIdRaw.trim() : '';
+  if (!publicId || publicId.length > 200) {
+    throw imageError(400, 'Choisis d’abord un modèle Image.', 'bad_request');
+  }
+  if (access === 'pro') {
+    const catalog = await refreshProCatalog(true);
+    const summary = catalog.models.find((m) => m.id === publicId);
+    if (!summary) {
+      if (catalog.state === 'fallback' && !catalog.models.length) {
+        throw imageError(502,
+          'Cartel Pro est temporairement indisponible. Réessaie dans un moment.',
+          'upstream_unavailable');
+      }
+      throw imageError(403,
+        'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
+    }
+    const upstreamId = resolvePublicModel('pro', ENV.proKey, publicId) ||
+      knownImageUpstreamId('pro', publicId);
+    if (!upstreamId) {
+      throw imageError(403,
+        'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
+    }
+    assertImageAccessAvailable(access, summary);
+    return { upstreamId, publicId, summary };
+  }
+  const allowed = allowedModelsForAccess(access);
+  const publicIds = publicModelIds(allowed);
+  const upstreamId = allowed.find((id) => publicIds.get(id) === publicId) ||
+    (allowed.includes(publicId) ? publicId : null);
+  if (!upstreamId) {
+    throw imageError(403,
+      'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
+  }
+  const resolvedPublicId = publicIds.get(upstreamId);
+  let raw = upstreamId;
+  try {
+    const rawModels = await fetchUpstreamModelsRaw(access, upstreamKey(access));
+    raw = rawModels.find((m) => m.id === upstreamId) || upstreamId;
+  } catch { /* modèle autorisé conservé ; capacité documentée ou refus simple */ }
+  const summary = guestModelSummary(raw, access, resolvedPublicId);
+  assertImageAccessAvailable(access, summary);
+  return { upstreamId, publicId: resolvedPublicId, summary };
+}
+function validateImageRequest(access, body, summary) {
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+  if (!prompt || prompt.length > 4000) {
+    throw imageError(400,
+      'Décris l’image à générer, en 4 000 caractères maximum.', 'bad_request');
+  }
+  if (body.n !== undefined && body.n !== 1) {
+    throw imageError(400, 'Une seule image à la fois.', 'bad_request');
+  }
+  let size = typeof body.size === 'string' && body.size.trim()
+    ? body.size.trim() : null;
+  if (size && access === 'pro') {
+    throw imageError(400,
+      'La taille n’est pas réglable avec ce modèle. Laisse la taille automatique.',
+      'image_size_unsupported');
+  }
+  if (size && summary && Array.isArray(summary.imageSizes) &&
+      summary.imageSizes.length && !summary.imageSizes.includes(size)) {
+    throw imageError(400,
+      'Cette taille n’est pas prise en charge par ce modèle.', 'image_size_unsupported');
+  }
+  if (size && !/^(?:\d{2,5}x\d{2,5}|\d{1,2}:\d{1,2})$/.test(size)) {
+    throw imageError(400, 'Taille d’image invalide.', 'bad_request');
+  }
+  return { prompt, size };
+}
+function detectImageMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e &&
+      buffer[3] === 0x47) return 'image/png';
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (buffer.toString('ascii', 0, 4) === 'GIF8') return 'image/gif';
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+function imageDataUrl(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length ||
+      buffer.length > 12 * 1024 * 1024) {
+    throw imageError(502, 'Image reçue trop volumineuse ou illisible.',
+      'image_response_invalid');
+  }
+  const mime = detectImageMime(buffer);
+  if (!mime) {
+    throw imageError(502, 'Image reçue illisible. Réessaie.', 'image_response_invalid');
+  }
+  return 'data:' + mime + ';base64,' + buffer.toString('base64');
+}
+function isPrivateImageHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.local') || host === '::1') return true;
+  const parts = host.split('.').map(Number);
+  if (parts.length === 4 && parts.every((n) => Number.isInteger(n))) {
+    return parts[0] === 10 || parts[0] === 127 || parts[0] === 0 ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+      (parts[0] === 192 && parts[1] === 168) ||
+      (parts[0] === 169 && parts[1] === 254);
+  }
+  return host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80');
+}
+function fetchRemoteImageDataUrl(rawUrl, redirectsLeft) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try { target = new URL(String(rawUrl || '')); } catch {
+      reject(imageError(502, 'Image reçue illisible. Réessaie.', 'image_response_invalid'));
+      return;
+    }
+    const testLocal = Boolean(testUpstreamBase()) &&
+      ['127.0.0.1', 'localhost', '::1'].includes(target.hostname);
+    if ((target.protocol !== 'https:' && !testLocal) ||
+        (!testLocal && isPrivateImageHost(target.hostname)) ||
+        target.username || target.password) {
+      reject(imageError(502, 'Image reçue illisible. Réessaie.', 'image_response_invalid'));
+      return;
+    }
+    const transport = target.protocol === 'http:' ? http : https;
+    const req = transport.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'http:' ? 80 : 443),
+      path: target.pathname + target.search,
+      method: 'GET',
+      headers: { Accept: 'image/png,image/jpeg,image/webp,image/gif' },
+    }, (res) => {
+      const status = res.statusCode || 502;
+      if ([301, 302, 303, 307, 308].includes(status) && res.headers.location &&
+          redirectsLeft > 0) {
+        res.resume();
+        res.on('end', () => {
+          fetchRemoteImageDataUrl(
+            new URL(res.headers.location, target).toString(), redirectsLeft - 1)
+            .then(resolve, reject);
+        });
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        res.resume();
+        reject(imageError(502, 'Image reçue illisible. Réessaie.', 'image_response_invalid'));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 12 * 1024 * 1024) {
+          req.destroy();
+          reject(imageError(502, 'Image reçue trop volumineuse.', 'image_response_invalid'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        try { resolve(imageDataUrl(Buffer.concat(chunks))); }
+        catch (err) { reject(err); }
+      });
+      res.on('error', () => reject(imageError(502,
+        'Image reçue illisible. Réessaie.', 'image_response_invalid')));
+    });
+    req.setTimeout(60000, () => req.destroy(new Error('image-download-timeout')));
+    req.on('error', () => reject(imageError(502,
+      'Image reçue illisible. Réessaie.', 'image_response_invalid')));
+    req.end();
+  });
+}
+async function imageFromUpstreamPayload(payload) {
+  const item = payload && Array.isArray(payload.data) && payload.data[0]
+    ? payload.data[0] : (payload || {});
+  const b64 = item.b64_json || item.base64 || item.image_base64 ||
+    payload.b64_json || payload.base64;
+  if (typeof b64 === 'string' && b64) {
+    const clean = b64.replace(/^data:image\/[a-z+.-]+;base64,/i, '');
+    if (clean.length > 18 * 1024 * 1024 || !/^[A-Za-z0-9+/=_-]+$/.test(clean)) {
+      throw imageError(502, 'Image reçue trop volumineuse ou illisible.',
+        'image_response_invalid');
+    }
+    return imageDataUrl(Buffer.from(clean, 'base64'));
+  }
+  const url = item.url || item.image_url || payload.url || payload.image_url;
+  if (typeof url === 'string' && url) {
+    if (url.startsWith('data:image/')) {
+      const comma = url.indexOf(',');
+      if (comma < 0) throw imageError(502, 'Image reçue illisible. Réessaie.',
+        'image_response_invalid');
+      return imageDataUrl(Buffer.from(url.slice(comma + 1), 'base64'));
+    }
+    return fetchRemoteImageDataUrl(url, 3);
+  }
+  throw imageError(502, 'Aucune image reçue. Réessaie.', 'image_response_invalid');
+}
+function callImageUpstreamOnce(access, key, upstreamId, prompt, size, publicId,
+    idempotencyKey) {
+  return new Promise((resolve, reject) => {
+    const needsUrl = access === 'standard' &&
+      /nano-banana-3-(?:4k|8k)$/.test(upstreamId);
+    // Pro : seuls model et prompt sont documentés, aucun autre paramètre.
+    // Standard : n, size et response_format sont documentés.
+    const payload = access === 'pro'
+      ? { model: upstreamId, prompt }
+      : { model: upstreamId, prompt, n: 1,
+          response_format: needsUrl ? 'url' : 'b64_json',
+          ...(size ? { size } : {}) };
+    const headers = access === 'standard'
+      ? { 'Idempotency-Key': idempotencyKey } : {};
+    const req = requestUpstreamWithKey(access, 'image', key, payload,
+      (upstreamRes) => {
+        const chunks = [];
+        let total = 0;
+        upstreamRes.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > 24 * 1024 * 1024) {
+            req.destroy();
+            reject(imageError(502, 'Image reçue trop volumineuse.',
+              'image_response_invalid'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        upstreamRes.on('end', async () => {
+          const status = upstreamRes.statusCode || 502;
+          if (status < 200 || status >= 300) {
+            const [code, message, errCode] = neutralUpstreamError(status, access);
+            reject(imageError(code,
+              status === 400
+                ? 'Image refusée : modèle, taille ou description refusés. Vérifie puis réessaie.'
+                : message,
+              errCode, upstreamRes.headers['retry-after']));
+            return;
+          }
+          try {
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            const image = await imageFromUpstreamPayload(data);
+            resolve({ image, model: publicId, size: size || null });
+          } catch (err) {
+            reject(err && err.code ? err : imageError(502,
+              'Image reçue illisible. Réessaie.', 'image_response_invalid'));
+          }
+        });
+        upstreamRes.on('error', () => reject(imageError(502,
+          'Génération d’image indisponible pour le moment. Réessaie.',
+          'upstream_error')));
+      }, headers);
+    req.on('error', (err) => {
+      const status = err && err.message === 'upstream-timeout' ? 504 : 502;
+      const [code, message, errCode] = neutralUpstreamError(status, access);
+      reject(imageError(code, message, errCode));
+    });
+  });
+}
+async function callImageUpstream(access, key, upstreamId, prompt, size, publicId) {
+  const idempotencyKey = crypto.randomUUID();
+  try {
+    return await callImageUpstreamOnce(access, key, upstreamId, prompt, size,
+      publicId, idempotencyKey);
+  } catch (err) {
+    const retryAfter = Number(retryAfterHeader(err && err.retryAfter));
+    if (err && [429, 502, 503, 504].includes(err.status) &&
+        err.code !== 'image_response_invalid' &&
+        (!retryAfter || retryAfter <= 2)) {
+      await new Promise((resolve) => setTimeout(resolve,
+        retryAfter ? retryAfter * 1000 : 300));
+      return callImageUpstreamOnce(access, key, upstreamId, prompt, size,
+        publicId, idempotencyKey);
+    }
+    throw err;
+  }
+}
+function sendImageError(res, err, access, guest) {
+  const status = err && err.status ? err.status : 502;
+  let message = err && err.message
+    ? err.message : 'Génération d’image indisponible pour le moment. Réessaie.';
+  let code = err && err.code ? err.code : 'upstream_error';
+  if (guest && status === 401) {
+    message = 'Cet accès invité n’est pas configuré correctement côté serveur. Préviens l’administrateur.';
+    code = 'guest_access_not_configured';
+    return sendJsonError(res, 503, message, code);
+  }
+  if (guest && status === 402) {
+    message = 'Solde ou crédit insuffisant côté administrateur pour cet accès. Préviens l’administrateur ou change de modèle.';
+  }
+  const retry = retryAfterHeader(err && err.retryAfter) ||
+    (status === 429 || status === 503 ? '60' : null);
+  return sendJsonError(res, status, message, code,
+    retry ? { 'Retry-After': retry } : {});
+}
+
+
+/* ---------------- Projets ZIP v18 ----------------
+   Le modèle produit un objet JSON strict. Le serveur valide chaque chemin
+   et chaque contenu, assemble un ZIP déterministe sans dépendance, puis
+   renvoie le fichier en base64 dans la réponse même origine. Aucun code
+   généré n'est exécuté. Les fichiers joints restent en mémoire le temps
+   de la demande et ne sont jamais écrits sur disque. */
+const PROJECT_LIMITS = {
+  promptChars: 12000,
+  inputFiles: 80,
+  inputFileBytes: 512 * 1024,
+  inputTotalBytes: 2 * 1024 * 1024,
+  outputFiles: 80,
+  outputFileBytes: 512 * 1024,
+  outputTotalBytes: 4 * 1024 * 1024,
+  pathChars: 220,
+  depth: 10,
+  zipBytes: 8 * 1024 * 1024,
+  zipEntries: 120,
+  zipEntryBytes: 2 * 1024 * 1024,
+  zipTotalBytes: 8 * 1024 * 1024,
+  zipRatio: 100,
+};
+const PROJECT_TEXT_EXTENSIONS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.jsonc', '.html', '.htm', '.css',
+  '.scss', '.sass', '.less', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx',
+  '.py', '.rb', '.php', '.java', '.kt', '.kts', '.swift', '.go', '.rs',
+  '.c', '.h', '.cpp', '.hpp', '.cs', '.sh', '.bash', '.zsh', '.ps1',
+  '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.env.example',
+  '.xml', '.svg', '.sql', '.csv', '.tsv', '.gitignore', '.dockerignore',
+  '.editorconfig', '.npmrc', '.nvmrc', '.prettierrc', '.eslintrc',
+]);
+const PROJECT_BLOCKED_EXTENSIONS = new Set([
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.com', '.msi', '.dmg', '.pkg',
+  '.deb', '.rpm', '.apk', '.ipa', '.jar', '.war', '.class', '.pyc', '.o',
+  '.a', '.lib', '.obj', '.scr', '.cpl', '.sys', '.drv', '.ocx', '.vxd',
+]);
+let activeOwnerProjects = 0;
+function projectError(status, message, code, retryAfter) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  err.retryAfter = retryAfter || null;
+  return err;
+}
+function projectExtension(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.env.example')) return '.env.example';
+  const base = lower.split('/').pop();
+  if (['dockerfile', 'makefile', 'license', 'readme', 'procfile', 'gemfile',
+    'rakefile', 'vagrantfile'].includes(base)) return '.txt';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot) : '';
+}
+function validateProjectPath(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  let name = rawPath.trim().replace(/\\/g, '/');
+  if (!name || name.length > PROJECT_LIMITS.pathChars) return null;
+  if (name.startsWith('/') || name.startsWith('~') || /^[A-Za-z]:/.test(name)) return null;
+  if (/[\0-\x1f\x7f]/.test(name)) return null;
+  const parts = name.split('/');
+  if (parts.length > PROJECT_LIMITS.depth) return null;
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return null;
+    if (part.length > 100 || /[<>:"|?*]/.test(part)) return null;
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(part)) return null;
+  }
+  name = parts.join('/');
+  const ext = projectExtension(name);
+  if (PROJECT_BLOCKED_EXTENSIONS.has(ext)) return null;
+  if (!PROJECT_TEXT_EXTENSIONS.has(ext)) return null;
+  return name;
+}
+function projectWarningsFor(files) {
+  const warnings = [];
+  const secretPattern = /(?:sk-[A-Za-z0-9_-]{12,}|mgw_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+  const scriptPattern = /(?:curl|wget)[^\n|]*\|\s*(?:sh|bash)|rm\s+-rf\s+\/(?:\s|$)|Invoke-Expression|iex\s*\(/i;
+  for (const file of files) {
+    if (secretPattern.test(file.content)) {
+      warnings.push('Un secret possible a été repéré dans ' + file.path + '. Vérifie avant de partager.');
+    }
+    if (scriptPattern.test(file.content)) {
+      warnings.push('Une commande sensible a été repérée dans ' + file.path + '. Vérifie avant de lancer.');
+    }
+  }
+  return [...new Set(warnings)].slice(0, 8);
+}
+function validateProjectFiles(rawFiles, limits, label) {
+  if (!Array.isArray(rawFiles)) {
+    throw projectError(400, label + ' invalides.', 'project_files_invalid');
+  }
+  if (rawFiles.length > limits.files) {
+    throw projectError(400,
+      'Trop de fichiers : ' + limits.files + ' maximum.', 'project_too_many_files');
+  }
+  const seen = new Set();
+  const files = [];
+  let total = 0;
+  for (const raw of rawFiles) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw projectError(400, label + ' invalides.', 'project_files_invalid');
+    }
+    const name = validateProjectPath(raw.path);
+    if (!name) {
+      throw projectError(400,
+        'Chemin ou type de fichier refusé : ' + String(raw.path || '').slice(0, 80),
+        'project_path_refused');
+    }
+    const key = name.toLowerCase();
+    if (seen.has(key)) {
+      throw projectError(400, 'Fichier en double : ' + name, 'project_duplicate_file');
+    }
+    seen.add(key);
+    if (typeof raw.content !== 'string') {
+      throw projectError(400, 'Contenu invalide pour ' + name + '.', 'project_files_invalid');
+    }
+    if (raw.content.includes('\0')) {
+      throw projectError(400, 'Fichier binaire refusé : ' + name, 'project_binary_refused');
+    }
+    const bytes = Buffer.byteLength(raw.content, 'utf8');
+    if (bytes > limits.fileBytes) {
+      throw projectError(400,
+        'Fichier trop volumineux : ' + name + ' (512 Ko maximum).',
+        'project_file_too_large');
+    }
+    total += bytes;
+    if (total > limits.totalBytes) {
+      throw projectError(400,
+        'Projet trop volumineux (' + Math.round(limits.totalBytes / 1024 / 1024) + ' Mo maximum).',
+        'project_too_large');
+    }
+    files.push({ path: name, content: raw.content, size: bytes });
+  }
+  return files;
+}
+function validateProjectRequest(body) {
+  const model = typeof body.model === 'string' ? body.model.trim() : '';
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+  if (!model || model.length > 200) {
+    throw projectError(400, 'Choisis d’abord un modèle.', 'bad_request');
+  }
+  if (!prompt || prompt.length > PROJECT_LIMITS.promptChars) {
+    throw projectError(400,
+      'Décris le projet ou la modification, en 12 000 caractères maximum.',
+      'bad_request');
+  }
+  const inputFiles = validateProjectFiles(
+    body.files === undefined ? [] : body.files,
+    { files: PROJECT_LIMITS.inputFiles,
+      fileBytes: PROJECT_LIMITS.inputFileBytes,
+      totalBytes: PROJECT_LIMITS.inputTotalBytes },
+    'Fichiers joints');
+  const projectName = typeof body.projectName === 'string'
+    ? body.projectName.trim().slice(0, 80) : '';
+  return { model, prompt, inputFiles, projectName };
+}
+function projectSystemPrompt(hasInput) {
+  return [
+    'Tu es un générateur de projet logiciel complet.',
+    'Réponds uniquement avec un objet JSON valide, sans markdown, sans commentaire et sans texte avant ou après.',
+    'Format exact : {"projectName":"nom-court","summary":"résumé simple en français","files":[{"path":"README.md","content":"contenu complet"}],"deleted":[]}',
+    'Chaque content contient le fichier entier, avec son indentation exacte et ses sauts de ligne.',
+    'Chemins relatifs sûrs uniquement, sans ../, sans chemin absolu, sans fichier binaire ou exécutable.',
+    'Maximum 80 fichiers, 512 Ko par fichier et 4 Mo au total.',
+    hasInput
+      ? 'Modifie le projet joint selon la demande. Renvoie tous les fichiers du projet final, y compris ceux inchangés. Mets dans deleted les chemins supprimés.'
+      : 'Crée un projet complet et cohérent, avec README et les fichiers de configuration utiles.',
+    'Ne mets aucun secret réel. Utilise des exemples clairement fictifs quand une valeur est nécessaire.',
+  ].join('\n');
+}
+function projectUserPrompt(request) {
+  const parts = ['Demande :\n' + request.prompt];
+  if (request.projectName) parts.push('Nom souhaité : ' + request.projectName);
+  if (request.inputFiles.length) {
+    parts.push('Projet joint, fichiers complets :');
+    for (const file of request.inputFiles) {
+      parts.push('\n--- FICHIER ' + file.path + ' ---\n' + file.content);
+    }
+  }
+  return parts.join('\n\n');
+}
+function extractProjectJson(text) {
+  const raw = String(text || '').trim();
+  const candidates = [raw];
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  if (fenced) candidates.push(fenced[1].trim());
+  const first = raw.indexOf('{');
+  const last = raw.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(raw.slice(first, last + 1));
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch { /* candidat suivant */ }
+  }
+  return null;
+}
+function parseProjectResponse(text, request) {
+  const parsed = extractProjectJson(text);
+  if (!parsed) {
+    throw projectError(502,
+      'Le modèle n’a pas renvoyé un projet lisible. Réessaie ou choisis un autre modèle.',
+      'project_format_invalid');
+  }
+  const files = validateProjectFiles(parsed.files,
+    { files: PROJECT_LIMITS.outputFiles,
+      fileBytes: PROJECT_LIMITS.outputFileBytes,
+      totalBytes: PROJECT_LIMITS.outputTotalBytes },
+    'Fichiers du projet');
+  if (!files.length) {
+    throw projectError(502,
+      'Le modèle n’a renvoyé aucun fichier. Réessaie ou précise ta demande.',
+      'project_empty');
+  }
+  let projectName = typeof parsed.projectName === 'string'
+    ? parsed.projectName.trim() : '';
+  projectName = projectName.toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  if (!projectName) projectName = 'cartel-ai-projet';
+  const summary = typeof parsed.summary === 'string'
+    ? parsed.summary.trim().slice(0, 600) : 'Projet prêt.';
+  const deletedRaw = Array.isArray(parsed.deleted) ? parsed.deleted : [];
+  const deleted = [];
+  for (const item of deletedRaw.slice(0, PROJECT_LIMITS.outputFiles)) {
+    const name = validateProjectPath(item);
+    if (name && !deleted.includes(name)) deleted.push(name);
+  }
+  const before = new Map(request.inputFiles.map((file) => [file.path, file.content]));
+  const after = new Map(files.map((file) => [file.path, file.content]));
+  const added = files.filter((file) => !before.has(file.path)).map((file) => file.path);
+  const modified = files.filter((file) =>
+    before.has(file.path) && before.get(file.path) !== file.content).map((file) => file.path);
+  const unchanged = files.filter((file) =>
+    before.has(file.path) && before.get(file.path) === file.content).map((file) => file.path);
+  const removed = [...new Set([
+    ...deleted.filter((name) => before.has(name) && !after.has(name)),
+    ...request.inputFiles.map((file) => file.path).filter((name) => !after.has(name)),
+  ])];
+  return {
+    projectName,
+    summary,
+    files,
+    changes: { added, modified, removed, unchanged },
+    warnings: projectWarningsFor(files),
+  };
+}
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function buildProjectZip(files) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  // Date fixe 2026-01-01 : ZIP reproductible, aucun horodatage personnel.
+  const dosTime = 0;
+  const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;
+  for (const file of files) {
+    const name = Buffer.from(file.path, 'utf8');
+    const data = Buffer.from(file.content, 'utf8');
+    const compressed = zlib.deflateRawSync(data, { level: 9 });
+    const useDeflate = compressed.length < data.length;
+    const stored = useDeflate ? compressed : data;
+    const method = useDeflate ? 8 : 0;
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // noms UTF-8
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(stored.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, name, stored);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(dosTime, 12);
+    central.writeUInt16LE(dosDate, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(stored.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, name);
+    offset += local.length + name.length + stored.length;
+  }
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
+  const zip = Buffer.concat([...localParts, ...centralParts, end]);
+  if (zip.length > PROJECT_LIMITS.zipBytes) {
+    throw projectError(400, 'Projet ZIP trop volumineux.', 'project_too_large');
+  }
+  return zip;
+}
+function callProjectChatOnce(access, key, upstreamModel, messages, maxTokens) {
+  return new Promise((resolve, reject) => {
+    const payload = {
+      model: upstreamModel,
+      messages,
+      stream: false,
+      max_tokens: maxTokens,
+    };
+    if (access !== 'pro') payload.temperature = 0.2;
+    const req = requestUpstreamWithKey(access, 'chat', key, payload,
+      (upstreamRes) => {
+        const chunks = [];
+        let total = 0;
+        upstreamRes.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > 8 * 1024 * 1024) {
+            req.destroy();
+            reject(projectError(502,
+              'Projet reçu trop volumineux. Demande un projet plus petit.',
+              'project_response_too_large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        upstreamRes.on('end', () => {
+          const status = upstreamRes.statusCode || 502;
+          if (status < 200 || status >= 300) {
+            const [code, message, errCode] = neutralUpstreamError(status, access);
+            reject(projectError(code, message, errCode,
+              upstreamRes.headers['retry-after']));
+            return;
+          }
+          try {
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+            const message = choice && (choice.message || choice.delta);
+            let content = message ? message.content : '';
+            if (Array.isArray(content)) {
+              content = content.map((part) =>
+                part && typeof part.text === 'string' ? part.text : '').join('');
+            }
+            if (typeof content !== 'string' || !content.trim()) {
+              reject(projectError(502,
+                'Le modèle n’a renvoyé aucun projet. Réessaie.',
+                'project_empty'));
+              return;
+            }
+            resolve(content);
+          } catch {
+            reject(projectError(502,
+              'Projet reçu illisible. Réessaie.', 'project_response_invalid'));
+          }
+        });
+        upstreamRes.on('error', () => reject(projectError(502,
+          'Création du projet indisponible pour le moment. Réessaie.',
+          'upstream_error')));
+      });
+    req.on('error', (err) => {
+      const status = err && err.message === 'upstream-timeout' ? 504 : 502;
+      const [code, message, errCode] = neutralUpstreamError(status, access);
+      reject(projectError(code, message, errCode));
+    });
+  });
+}
+async function generateProject(access, key, upstreamModel, publicId, request) {
+  const messages = [
+    { role: 'system', content: projectSystemPrompt(request.inputFiles.length > 0) },
+    { role: 'user', content: projectUserPrompt(request) },
+  ];
+  const maxTokens = access === 'pro' ? 32000 : 64000;
+  let text;
+  try {
+    text = await callProjectChatOnce(access, key, upstreamModel, messages, maxTokens);
+  } catch (err) {
+    // Pro : si max_tokens est refusé, un seul nouvel essai sans ce paramètre.
+    if (access === 'pro' && err && err.status === 400) {
+      const retryMessages = messages;
+      text = await new Promise((resolve, reject) => {
+        const payload = { model: upstreamModel, messages: retryMessages, stream: false };
+        const req = requestUpstreamWithKey(access, 'chat', key, payload, (upstreamRes) => {
+          const chunks = [];
+          upstreamRes.on('data', (chunk) => chunks.push(chunk));
+          upstreamRes.on('end', () => {
+            const status = upstreamRes.statusCode || 502;
+            if (status < 200 || status >= 300) {
+              const [code, message, errCode] = neutralUpstreamError(status, access);
+              reject(projectError(code, message, errCode));
+              return;
+            }
+            try {
+              const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              const content = data.choices[0].message.content;
+              resolve(typeof content === 'string' ? content : '');
+            } catch {
+              reject(projectError(502, 'Projet reçu illisible. Réessaie.',
+                'project_response_invalid'));
+            }
+          });
+        });
+        req.on('error', () => reject(projectError(502,
+          'Création du projet indisponible pour le moment. Réessaie.',
+          'upstream_error')));
+      });
+    } else {
+      throw err;
+    }
+  }
+  let project;
+  try {
+    project = parseProjectResponse(text, request);
+  } catch (firstError) {
+    if (!firstError || firstError.code !== 'project_format_invalid') throw firstError;
+    // Une réparation de format, dans la même demande et le même quota.
+    const repairMessages = [
+      ...messages,
+      { role: 'assistant', content: text.slice(0, 120000) },
+      { role: 'user', content: 'Ta réponse ne respectait pas le format. Renvoie uniquement l’objet JSON exact demandé, avec tous les fichiers complets.' },
+    ];
+    const repaired = await callProjectChatOnce(
+      access, key, upstreamModel, repairMessages, maxTokens);
+    project = parseProjectResponse(repaired, request);
+  }
+  const zip = buildProjectZip(project.files);
+  return {
+    projectName: project.projectName,
+    fileName: project.projectName + '.zip',
+    summary: project.summary,
+    model: publicId,
+    files: project.files.map((file) => ({
+      path: file.path,
+      size: file.size,
+      preview: file.content.slice(0, 1200),
+    })),
+    changes: project.changes,
+    warnings: project.warnings,
+    zipSize: zip.length,
+    zipBase64: zip.toString('base64'),
+  };
+}
+function sendProjectError(res, err, access, guest) {
+  const status = err && err.status ? err.status : 502;
+  let message = err && err.message
+    ? err.message : 'Création du projet indisponible pour le moment. Réessaie.';
+  let code = err && err.code ? err.code : 'upstream_error';
+  if (guest && status === 401) {
+    message = 'Cet accès invité n’est pas configuré correctement côté serveur. Préviens l’administrateur.';
+    code = 'guest_access_not_configured';
+    return sendJsonError(res, 503, message, code);
+  }
+  if (guest && status === 402) {
+    message = 'Crédit insuffisant côté administrateur pour cet accès. Préviens l’administrateur ou change de modèle.';
+  }
+  const retry = retryAfterHeader(err && err.retryAfter) ||
+    (status === 429 || status === 503 ? '60' : null);
+  return sendJsonError(res, status, message, code,
+    retry ? { 'Retry-After': retry } : {});
+}
+
 function requireGuest(req, res) {
   if (!guestReady()) {
     sendJsonError(res, 503, 'L’accès invité n’est pas encore configuré.', 'guest_not_configured');
@@ -1950,6 +3032,9 @@ async function handleGuest(req, res, pathname) {
       return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'GET' });
     }
     const guest = guestReady() ? guestFromRequest(req) : null;
+    // Session existante après redémarrage ou ajout de la clé serveur :
+    // le catalogue Pro est relu ici, pas seulement au login.
+    if (guest) await ensureGuestProCatalog(guest);
     return sendJson(res, 200, guestSessionPayload(guest));
   }
 
@@ -2141,6 +3226,8 @@ async function handleGuest(req, res, pathname) {
     }
     const guest = requireGuest(req, res);
     if (!guest) return;
+    await ensureGuestProCatalog(guest);
+    if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, Object.assign({}, securityHeaders(), {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'X-Accel-Buffering': 'no',
@@ -2172,6 +3259,7 @@ async function handleGuest(req, res, pathname) {
     req.resume();
     const guest = requireGuest(req, res);
     if (!guest) return;
+    await ensureGuestProCatalog(guest);
     const now = Date.now();
     const shouldPersist = now - guest.lastSeenAt >= 10000;
     guest.lastSeenAt = now;
@@ -2254,7 +3342,264 @@ async function handleGuest(req, res, pathname) {
       }
     }
     notifyAdmin();
-    return sendJson(res, 200, { data, accesses });
+    return sendJson(res, 200, { data, accesses, accessState: guestAccessState(guest) });
+  }
+
+
+  if (pathname === '/api/guest/image') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    const guest = requireGuest(req, res);
+    if (!guest) { req.resume(); return; }
+    if (!state.settings.guestEnabled) {
+      req.resume();
+      return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
+    }
+    const body = await readJson(req, res, 64 * 1024);
+    if (!body) return;
+    const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
+      : (body.access == null ? 'standard' : '');
+    if (access === 'pro' && !guestProPersonAllowed(guest)) {
+      return sendJsonError(res, 403,
+        'Cartel Pro est réservé aux personnes autorisées. Demande à l’administrateur.',
+        'guest_pro_forbidden');
+    }
+    if (!access || !state.settings.allowedAccess[access] || !upstreamKey(access)) {
+      return sendJsonError(res, access === 'pro' ? 503 : 403,
+        access === 'pro'
+          ? 'Cartel Pro est temporairement indisponible. Réessaie dans un moment.'
+          : 'Cet accès n’est pas autorisé pour les invités.',
+        access === 'pro' ? 'guest_pro_unavailable' : 'guest_access_forbidden');
+    }
+    let resolved;
+    let request;
+    try {
+      resolved = await resolveGuestImageModel(guest, access, body.model);
+      request = validateImageRequest(access, body, resolved.summary);
+    } catch (err) {
+      return sendImageError(res, err, access, true);
+    }
+    refreshState();
+    if (guestMessagesRemaining(guest) <= 0) {
+      return sendJsonError(res, 429,
+        'Tu n’as plus de messages. Demande à l’administrateur de t’en ajouter.',
+        'guest_message_quota_exhausted');
+    }
+    if (guest.usage.count >= state.settings.dailyPerGuest) {
+      return sendJsonError(res, 429,
+        'Limite quotidienne atteinte pour cet appareil invité. Réessaie demain.',
+        'guest_daily_limit');
+    }
+    if (state.usage.count >= state.settings.dailyGlobal) {
+      return sendJsonError(res, 429,
+        'Limite quotidienne globale des invités atteinte. Réessaie demain.',
+        'guest_global_limit');
+    }
+    if (activeGuestGenerations.has(guest.id)) {
+      return sendJsonError(res, 429,
+        'Une génération est déjà en cours pour cet invité. Attends sa fin.',
+        'guest_busy', { 'Retry-After': '15' });
+    }
+    if (activeGenerations >= state.settings.maxConcurrent) {
+      return sendJsonError(res, 429,
+        'Trop de générations invitées en cours. Réessaie dans un moment.',
+        'guest_concurrency_limit', { 'Retry-After': '15' });
+    }
+    if (access === 'pro') {
+      const retryAfter = proRateRetryAfter(guest.id);
+      if (retryAfter) {
+        return sendJsonError(res, 429,
+          'Trop de demandes Cartel Pro en peu de temps. Attends un moment puis réessaie.',
+          'guest_pro_rate_limited', { 'Retry-After': String(retryAfter) });
+      }
+    }
+    // 1 génération d'image = 1 message, réservé avant l'appel et
+    // remboursé en cas d'échec final.
+    guest.usage.count += 1;
+    guest.messagesUsed = guestMessagesUsed(guest) + 1;
+    guest.totalMessages += 1;
+    state.usage.count += 1;
+    guest.lastSeenAt = Date.now();
+    activeGenerations += 1;
+    activeGuestGenerations.add(guest.id);
+    try { saveState(); } catch { /* compteurs conservés en mémoire */ }
+    notifyAdmin();
+    notifyGuest(guest, 'guest');
+    try {
+      const result = await callImageUpstream(access, upstreamKey(access),
+        resolved.upstreamId, request.prompt, request.size, resolved.publicId);
+      guest.lastSeenAt = Date.now();
+      try { saveState(); } catch { /* compteurs conservés en mémoire */ }
+      return sendJson(res, 200, Object.assign({}, result, {
+        guest: guestSelfSummary(guest),
+      }));
+    } catch (err) {
+      guest.usage.count = Math.max(0, guest.usage.count - 1);
+      guest.messagesUsed = Math.max(0, guestMessagesUsed(guest) - 1);
+      guest.totalMessages = Math.max(0, guest.totalMessages - 1);
+      state.usage.count = Math.max(0, state.usage.count - 1);
+      try { saveState(); } catch { /* remboursement conservé en mémoire */ }
+      if (access === 'pro' && err && err.status) noteProFailure(err.status, 'guest');
+      return sendImageError(res, err, access, true);
+    } finally {
+      activeGenerations = Math.max(0, activeGenerations - 1);
+      activeGuestGenerations.delete(guest.id);
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
+    }
+  }
+
+
+  if (pathname === '/api/guest/project') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    const guest = requireGuest(req, res);
+    if (!guest) { req.resume(); return; }
+    if (!state.settings.guestEnabled) {
+      req.resume();
+      return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
+    }
+    const body = await readJson(req, res, 6 * 1024 * 1024);
+    if (!body) return;
+    const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
+      : (body.access == null ? 'standard' : '');
+    if (access === 'pro' && !guestProPersonAllowed(guest)) {
+      return sendJsonError(res, 403,
+        'Cartel Pro est réservé aux personnes autorisées. Demande à l’administrateur.',
+        'guest_pro_forbidden');
+    }
+    if (!access || !state.settings.allowedAccess[access] || !upstreamKey(access)) {
+      return sendJsonError(res, access === 'pro' ? 503 : 403,
+        access === 'pro'
+          ? 'Cartel Pro est temporairement indisponible. Réessaie dans un moment.'
+          : 'Cet accès n’est pas autorisé pour les invités.',
+        access === 'pro' ? 'guest_pro_unavailable' : 'guest_access_forbidden');
+    }
+    let request;
+    try {
+      request = validateProjectRequest(body);
+    } catch (err) {
+      return sendProjectError(res, err, access, true);
+    }
+    let upstreamModel = null;
+    let publicModel = null;
+    if (access === 'pro') {
+      upstreamModel = resolvePublicModel('pro', ENV.proKey, request.model);
+      if (!upstreamModel) {
+        const catalog = await refreshProCatalog(true);
+        upstreamModel = resolvePublicModel('pro', ENV.proKey, request.model);
+        if (!upstreamModel && catalog.state === 'fallback' && !catalog.models.length) {
+          return sendJsonError(res, 502,
+            'Cartel Pro est temporairement indisponible. Réessaie dans un moment.',
+            'upstream_unavailable');
+        }
+      }
+      publicModel = request.model;
+      const catalog = await refreshProCatalog(false).catch(() => null);
+      const summary = catalog && catalog.models.find((m) => m.id === publicModel);
+      if (summary && summary.imageGeneration === true) {
+        return sendJsonError(res, 400,
+          'Ce modèle génère des images. Choisis un modèle de discussion pour créer un projet.',
+          'project_model_unsupported');
+      }
+    } else {
+      const allowed = allowedModelsForAccess(access);
+      const publicIds = publicModelIds(allowed);
+      upstreamModel = allowed.find((id) => publicIds.get(id) === request.model) ||
+        (allowed.includes(request.model) ? request.model : null);
+      publicModel = upstreamModel ? publicIds.get(upstreamModel) : null;
+      if (upstreamModel) {
+        const summary = guestModelSummary(upstreamModel, access, publicModel);
+        if (summary.imageGeneration === true) {
+          return sendJsonError(res, 400,
+            'Ce modèle génère des images. Choisis un modèle de discussion pour créer un projet.',
+            'project_model_unsupported');
+        }
+      }
+    }
+    if (!upstreamModel) {
+      return sendJsonError(res, 403,
+        'Ce modèle n’est pas autorisé pour les invités.', 'guest_model_forbidden');
+    }
+    refreshState();
+    if (guestMessagesRemaining(guest) <= 0) {
+      return sendJsonError(res, 429,
+        'Tu n’as plus de messages. Demande à l’administrateur de t’en ajouter.',
+        'guest_message_quota_exhausted');
+    }
+    if (guest.usage.count >= state.settings.dailyPerGuest) {
+      return sendJsonError(res, 429,
+        'Limite quotidienne atteinte pour cet appareil invité. Réessaie demain.',
+        'guest_daily_limit');
+    }
+    if (state.usage.count >= state.settings.dailyGlobal) {
+      return sendJsonError(res, 429,
+        'Limite quotidienne globale des invités atteinte. Réessaie demain.',
+        'guest_global_limit');
+    }
+    if (activeGuestGenerations.has(guest.id)) {
+      return sendJsonError(res, 429,
+        'Une génération est déjà en cours pour cet invité. Attends sa fin.',
+        'guest_busy', { 'Retry-After': '15' });
+    }
+    if (activeGenerations >= state.settings.maxConcurrent) {
+      return sendJsonError(res, 429,
+        'Trop de générations invitées en cours. Réessaie dans un moment.',
+        'guest_concurrency_limit', { 'Retry-After': '15' });
+    }
+    if (access === 'pro') {
+      const retryAfter = proRateRetryAfter(guest.id);
+      if (retryAfter) {
+        return sendJsonError(res, 429,
+          'Trop de demandes Cartel Pro en peu de temps. Attends un moment puis réessaie.',
+          'guest_pro_rate_limited', { 'Retry-After': String(retryAfter) });
+      }
+    }
+    // 1 projet = 1 message, réservé avant l'appel et remboursé en échec.
+    guest.usage.count += 1;
+    guest.messagesUsed = guestMessagesUsed(guest) + 1;
+    guest.totalMessages += 1;
+    state.usage.count += 1;
+    guest.lastSeenAt = Date.now();
+    activeGenerations += 1;
+    activeGuestGenerations.add(guest.id);
+    try { saveState(); } catch { /* compteurs conservés en mémoire */ }
+    notifyAdmin();
+    notifyGuest(guest, 'guest');
+    try {
+      const result = await generateProject(
+        access, upstreamKey(access), upstreamModel, publicModel, request);
+      guest.lastSeenAt = Date.now();
+      try { saveState(); } catch { /* compteurs conservés en mémoire */ }
+      return sendJson(res, 200, Object.assign({}, result, {
+        guest: guestSelfSummary(guest),
+      }));
+    } catch (err) {
+      guest.usage.count = Math.max(0, guest.usage.count - 1);
+      guest.messagesUsed = Math.max(0, guestMessagesUsed(guest) - 1);
+      guest.totalMessages = Math.max(0, guest.totalMessages - 1);
+      state.usage.count = Math.max(0, state.usage.count - 1);
+      try { saveState(); } catch { /* remboursement conservé en mémoire */ }
+      if (access === 'pro' && err && err.status) noteProFailure(err.status, 'guest');
+      return sendProjectError(res, err, access, true);
+    } finally {
+      activeGenerations = Math.max(0, activeGenerations - 1);
+      activeGuestGenerations.delete(guest.id);
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
+    }
   }
 
   if (pathname === '/api/guest/chat') {
@@ -2276,19 +3621,22 @@ async function handleGuest(req, res, pathname) {
     if (!body) return;
     const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
       : (body.access == null ? 'standard' : '');
-    if (!access || !state.settings.allowedAccess[access]) {
-      return sendJsonError(res, 403, 'Cet accès n’est pas autorisé pour les invités.', 'guest_access_forbidden');
-    }
-    if (!upstreamKey(access)) {
-      return sendJsonError(res, 503, 'Cet accès invité n’est pas configuré côté serveur.', 'guest_access_not_configured');
-    }
     // Pro par personne, imposé côté serveur : invité nommé autorisé
     // individuellement uniquement. Code commun et non-autorisés refusés
-    // avant tout appel amont, quota intact.
-    if (access === 'pro' && !(guest.kind === 'named' && guest.proAllowed === true)) {
+    // avant tout appel amont, quota intact. Personne autorisée mais
+    // serveur incomplet : indisponibilité temporaire, jamais un refus
+    // d'autorisation trompeur.
+    if (access === 'pro' && !guestProPersonAllowed(guest)) {
       return sendJsonError(res, 403,
         'Cartel Pro est réservé aux personnes autorisées. Demande à l’administrateur.',
         'guest_pro_forbidden');
+    }
+    if (!access || !state.settings.allowedAccess[access] || !upstreamKey(access)) {
+      return sendJsonError(res, access === 'pro' ? 503 : 403,
+        access === 'pro'
+          ? 'Cartel Pro est temporairement indisponible. Réessaie dans un moment.'
+          : 'Cet accès n’est pas autorisé pour les invités.',
+        access === 'pro' ? 'guest_pro_unavailable' : 'guest_access_forbidden');
     }
     // Le navigateur envoie l'identifiant public neutre ; l'identifiant
     // amont réel, casse exacte préservée, est résolu ici côté serveur.
@@ -2537,17 +3885,17 @@ async function handleGuest(req, res, pathname) {
           }
           if (status === 400) {
             return sendJsonError(res, 400,
-              'Requête invalide : modèle ou paramètres refusés. Vérifie le modèle choisi puis réessaie.',
+              'Demande refusée. Choisis un autre modèle.',
               'upstream_bad_request', extra);
           }
           if (status === 403) {
             return sendJsonError(res, 403,
-              'Modèle non activé pour cette clé. Choisis un modèle dans la liste autorisée, puis réessaie.',
+              'Modèle indisponible. Choisis un autre modèle.',
               'upstream_forbidden', extra);
           }
           if (status === 404) {
             return sendJsonError(res, 404,
-              'Modèle introuvable. Recharge la liste des modèles puis réessaie.',
+              'Modèle introuvable. Choisis un autre modèle.',
               'upstream_not_found', extra);
           }
           if (status === 413) {
@@ -2754,7 +4102,7 @@ async function handleAdmin(req, res, pathname) {
       return sendJson(res, 200, {
         ok: false, access: 'pro', modelsCount: 0, upstreamStatus: null,
         keyFormat: 'absent',
-        message: 'Clé Cartel Pro absente côté serveur. Ajoute la variable puis redéploie.',
+        message: 'Clé Cartel Pro absente. Ajoute-la dans Altare puis redéploie.',
         stats: statsPayload(),
       });
     }
@@ -2767,10 +4115,8 @@ async function handleAdmin(req, res, pathname) {
       upstreamStatus: catalog.upstreamStatus,
       keyFormat: configBooleans().proKeyFormat,
       message: ok
-        ? 'Connexion Pro OK : ' + catalog.models.length +
-          ' modèles activés pour la clé serveur.'
-        : 'Connexion Pro en échec (code ' + catalog.upstreamStatus +
-          '). Vérifie la clé serveur et les modèles activés.',
+        ? 'Cartel Pro OK : ' + catalog.models.length + ' modèles.'
+        : 'Cartel Pro indisponible (code ' + catalog.upstreamStatus + ').',
       stats: statsPayload(),
     });
   }
@@ -2852,10 +4198,17 @@ async function handleAdmin(req, res, pathname) {
     const invitationCode = generateInvitationCode(guest);
     guest.codeHash = hashGuestCode(invitationCode);
     state.guests.push(guest);
-    try { saveState(); } catch {
+    try {
+      saveState();
+      if (!verifyPersistedGuest(guest.id, { proAllowed, codeStatus: 'pending' })) {
+        throw new Error('persist-verify');
+      }
+    } catch {
       state.guests = state.guests.filter((g) => g !== guest);
+      try { saveState(); } catch { /* invitation retirée en mémoire */ }
       return sendJsonError(res, 500, 'Impossible d’enregistrer l’invitation.', 'server_error');
     }
+    if (proAllowed) await ensureGuestProCatalog(guest);
     notifyAdmin();
     // Le code en clair n'est renvoyé qu'ici, une seule fois. Seul son hash
     // scrypt est persisté ; il n'est jamais journalisé.
@@ -2889,13 +4242,19 @@ async function handleAdmin(req, res, pathname) {
       }
       const previous = guest.proAllowed === true;
       guest.proAllowed = body.proAllowed;
-      try { saveState(); } catch {
+      try {
+        saveState();
+        if (!verifyPersistedGuest(guest.id, { proAllowed: body.proAllowed })) {
+          throw new Error('persist-verify');
+        }
+      } catch {
         guest.proAllowed = previous;
+        try { saveState(); } catch { /* valeur précédente conservée en mémoire */ }
         return sendJsonError(res, 500,
           'Impossible d’enregistrer l’autorisation Pro.', 'server_error');
       }
       if (guest.proAllowed && state.settings.allowedAccess.pro && ENV.proKey) {
-        await refreshProCatalog(false);
+        await refreshProCatalog(true);
       }
       notifyAdmin();
       notifyGuest(guest, 'guest');
@@ -3129,8 +4488,12 @@ const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     let pathname = decodeURIComponent(url.pathname);
 
-    if (pathname === '/api/proxy/models' || pathname === '/api/proxy/chat') {
-      return handleProxy(req, res, pathname.endsWith('/models') ? 'models' : 'chat')
+    if (pathname === '/api/proxy/models' || pathname === '/api/proxy/chat' ||
+        pathname === '/api/proxy/image' ||
+        pathname === '/api/proxy/project') {
+      return handleProxy(req, res, pathname.endsWith('/models') ? 'models'
+        : (pathname.endsWith('/image') ? 'image'
+          : (pathname.endsWith('/project') ? 'project' : 'chat')))
         .catch(() => {
           if (!res.headersSent) sendJsonError(res, 500, 'Erreur serveur.', 'server_error');
           else if (!res.writableEnded) res.destroy();

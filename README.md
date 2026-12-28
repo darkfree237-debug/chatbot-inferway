@@ -20,7 +20,7 @@ la même app et le même slot Altare :
 
 Aucun nom de fournisseur n’apparaît nulle part dans ce qui est servi au
 navigateur : ni dans l’interface, ni dans le code public, ni dans les
-réponses du serveur. Le navigateur ne parle qu’à cette origine (v16).
+réponses du serveur. Le navigateur ne parle qu’à cette origine (v17).
 
 ## Variables d’environnement Altare à saisir
 
@@ -66,7 +66,10 @@ seule fois. Seul son hash est conservé.
   après chaque message et après chaque changement dans le dashboard.
 - Chaque réponse acceptée compte pour 1 message, dans le chat principal
   comme dans le chat latéral. Si le service refuse la demande, le message
-  n’est pas compté.
+  n’est pas compté. Une génération d’image réussie compte aussi pour
+  1 message ; un échec est remboursé. Un projet ZIP créé ou modifié
+  compte aussi pour 1 message, réparation de format comprise ; un échec
+  est remboursé.
 - Quand il ne reste plus de messages, l’envoi est refusé avec un message
   simple. Ajoute des messages dans le dashboard pour débloquer l’invité.
 - Tu peux modifier le nombre de messages, ajouter +10, +50 ou +100,
@@ -74,19 +77,23 @@ seule fois. Seul son hash est conservé.
   supprimer chaque invité.
 - Les modèles invités sont séparés en **Cartel Standard**, **Cartel Pro** et
   **Cartel Max**, comme dans l’interface principale. Un accès sans modèle
-  autorisé, non autorisé ou sans clé serveur n’est pas affiché. Correction
-  v15.2 : Standard et Max autorisés, avec clé serveur et modèles
-  autorisés, restent toujours affichés avec leurs modèles, même si la
-  liste en direct échoue. **Pro v16 est différent : accès par personne.**
+  autorisé ou non autorisé n’est pas affiché. Standard et Max autorisés
+  restent affichés avec leurs modèles. **Pro v16 est différent : accès par personne.**
   Coche « Autoriser Cartel Pro » à la création ou dans l’édition d’un
   invité nommé ; seules ces personnes voient l’onglet Pro et peuvent
   envoyer un message Pro, le serveur l’impose. Le code commun n’a jamais
-  Pro. Tous les modèles Pro activés pour la clé serveur sont lus en
-  direct côté serveur, sans liste manuelle ni catalogue codé en dur ;
-  si la liste échoue, aucun modèle inventé n’est affiché et le dashboard
-  signale le code d’erreur. La bascule d’autorisation est reflétée dans
-  la session invité sans reconnexion, retrait compris. Migration :
-  tous les invités existants démarrent sans Pro.
+  Pro. Tous les modèles Pro sont automatiques, sans liste manuelle.
+  Correction v17.1 : une personne autorisée Pro voit **toujours** son
+  onglet Pro, prêt avec ses modèles ou avec le message simple
+  « Cartel Pro est temporairement indisponible » si Cartel Pro est
+  incomplet ou indisponible — jamais une
+  disparition silencieuse, et aucun modèle inventé. Les modèles sont
+  relus pour les sessions existantes, sans reconnexion. Création et édition de l’autorisation sont
+  relues depuis le fichier de données après écriture. Le dashboard
+  signale la cause précise et le code d’erreur. La bascule
+  d’autorisation est reflétée dans la session invité sans reconnexion,
+  retrait compris. Migration : tous les invités existants démarrent
+  sans Pro.
 - Migration v15 : un ancien quota en tokens est converti à raison de
   1 message pour 1 000 tokens, arrondi au supérieur. Exemple :
   100 000 tokens deviennent 100 messages. L’usage reprend le plus grand
@@ -156,12 +163,8 @@ activation du code commun, nombre maximum de personnes/appareils, limites quotid
 globale, longueur des réponses, réponses en même temps, durée de session, accès
 Standard/Pro/Max autorisés et modèles Standard/Max autorisés (un par
 ligne, identifiants publics `cartel/…`, ou `*` pour les 105 modèles Max).
-Pro n’a pas de liste manuelle : tous les modèles activés pour la clé
-serveur sont chargés automatiquement pour les personnes autorisées.
-La section Clés et accès indique simplement, pour chaque accès, s’il est
-visible chez les invités ou pourquoi il est masqué, et le bouton
-« Tester la connexion Pro » vérifie la clé serveur et compte les modèles
-activés, sans jamais afficher la clé. Tu peux aussi changer le code
+Pro est automatique, sans liste manuelle, pour les personnes autorisées.
+Le bouton « Tester Cartel Pro » compte les modèles. Tu peux aussi changer le code
 invité, révoquer tous les invités et réinitialiser l’usage du jour.
 
 L’état de configuration n’affiche que des booléens : clés Standard, Pro et
@@ -190,10 +193,10 @@ navigateur.
 
 ### Mode propriétaire
 
-- Une clé par accès, saisie dans l’app et stockée uniquement dans le
-  navigateur (`localStorage`, clés séparées Standard / Pro / Max).
+- Réglages : Cartel Standard, Cartel Pro et Cartel Max.
 - Les trois accès passent par le proxy même origine strictement limité
-  (`POST /api/proxy/models`, `POST /api/proxy/chat`, paramètre d’accès
+  (`POST /api/proxy/models`, `POST /api/proxy/chat`,
+  `POST /api/proxy/image`, `POST /api/proxy/project`, paramètre d’accès
   neutre `standard`, `pro` ou `max`) : endpoints amont fixes connus du seul
   serveur, même origine vérifiée, corps limité à 2 Mo,
   120 requêtes/minute par IP, validation des messages, timeouts, aucune
@@ -211,7 +214,7 @@ navigateur.
   client désinscrit tout ancien service worker, vide Cache Storage, appelle
   l’API en `cache: 'no-store'` et recharge une fois un onglet restauré dont
   la version diffère de celle servie, sauf brouillon ou génération en cours.
-  Assets versionnés `?v=19`, meta `v16.1-pro`, version 2.1.1.
+  Assets versionnés `?v=22`, meta `v18-zip`, version 2.3.0.
 - Les réponses invité sont minimisées : un invité ne voit que son nom, son
   quota, son usage et ses modèles autorisés en libellés neutres.
   `GET /api/health` ne renvoie que `ok`, `app` et `version`.
@@ -250,12 +253,9 @@ existe sans l’avoir confirmé dans ton compte.
 
 - Choix de l’accès dans la barre de saisie, chat principal et chat latéral
   indépendants, onglets Standard / Pro / Max dans le sélecteur de modèles.
-- **Cartel Standard** : sélecteur rempli en direct depuis ton compte, via
-  le serveur ; repli temporaire côté serveur si le service est
-  indisponible. Modèle par défaut `cartel/qwen4-35b-a3b-uncensored`.
-- **Cartel Pro** : aucun catalogue inventé ; modèles lus en direct avec la
-  clé, via le serveur, prix et capacités seulement s’ils sont réellement
-  retournés.
+- **Cartel Standard** : modèle par défaut `cartel/qwen4-35b-a3b-uncensored`.
+- **Cartel Pro** : modèles automatiques, prix et capacités seulement
+  s’ils sont connus.
   Payload Pro strict (v16.1) : seuls `model`, `messages`, `stream` et
   `max_tokens` valide sont envoyés, propriétaire comme invité autorisé.
   `temperature`, `reasoning_effort`, `top_p` et `stream_options` sont
@@ -267,23 +267,96 @@ existe sans l’avoir confirmé dans ton compte.
   échec Pro par code, sans clé ni contenu.
 - **Cartel Max** : 105 modèles gratuits pendant la période de lancement,
   jusqu’au 1er janvier 2027, facturation ensuite et limites gratuites non
-  publiées. Modèles lus en direct avec la clé via le serveur, catalogue de
-  repli côté serveur si le service est indisponible. Modèle par défaut
+  publiées. Modèle par défaut
   `cartel/glm-5.3-flash`. Pour les invités, saisis `CARTEL_MAX_API_KEY`
   dans Altare puis autorise Cartel Max et ses modèles dans le dashboard.
 - Les identifiants de modèles affichés sont des identifiants publics neutres
   (`cartel/…`) ; la correspondance avec les identifiants réels reste côté
   serveur. Les conversations existantes sont migrées automatiquement dans
   le navigateur, clés et historique conservés.
-- Propriétaire : recherche, filtres par famille, gratuit, vision et
-  raisonnement. Invité : recherche, gratuit, vision et raisonnement, sans
-  nom ni filtre de famille ; le serveur ne renvoie pas la famille aux invités.
+- Propriétaire : recherche, filtres par famille, gratuit, vision,
+  raisonnement, Image et Fichiers. Invité : recherche, gratuit, vision, raisonnement,
+  Image et Fichiers, sans nom ni filtre de famille ; le serveur ne renvoie pas la
+  famille aux invités, seulement une clé de logo.
+- **Logos de modèles (v17.1)** : chaque modèle affiche le logo officiel de
+  sa famille dans le sélecteur, les barres de saisie principale et
+  latérale, les badges de réponse et la génération d’image. Tracés
+  intégrés localement dans le client, aucun appel externe, CSP inchangée.
+  Sources : Simple Icons 16.35.0 (CC0 1.0) pour Claude, Anthropic,
+  Google, Gemini, Meta, Qwen, DeepSeek, Mistral AI, Kimi, GLM, NVIDIA,
+  Perplexity, MiniMax, Xiaomi, ByteDance et PaddlePaddle ; Font Awesome
+  Free 7.3.1 par Fonticons, Inc. (CC BY 4.0) pour OpenAI et Microsoft.
+  Les marques restent la propriété de leurs détenteurs respectifs, usage
+  d’identification uniquement, sans affiliation ni approbation. Familles
+  sans source sous licence compatible (xAI, Cohere, FLUX, IBM, Stability
+  AI et petites familles des listes) : monogramme propre, jamais un
+  faux logo officiel.
 
-En mode invité, les modèles viennent du serveur et sont séparés en
-Standard, Pro et Max selon les accès autorisés dans le dashboard. Les
+## Génération d’image (v17)
+
+- Bouton **Image** dans le chat principal et le chat latéral, propriétaire
+  comme invité. Décris l’image, choisis un modèle avec le badge **Image**,
+  puis envoie. L’image s’affiche dans la conversation, peut être
+  téléchargée et régénérée, et reste dans l’historique local avec une
+  taille maîtrisée.
+- La capacité est détectée automatiquement. Aucun modèle n’est inventé. Un modèle
+  incompatible est refusé simplement avant tout appel de génération.
+- **Cartel Standard** : génération documentée. Modèles documentés :
+  `cartel/image-2.1-uncensored` (tailles 1024×1024, 1024×768, 768×1024,
+  1280×720, 720×1280) et `cartel/nano-banana-3-1k`, `-2k`, `-4k`, `-8k`
+  (ratios 1:1, 3:2, 2:3, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9), s’ils
+  sont présents dans le compte. Pour les invités, ajoute l’identifiant
+  public voulu dans la liste des modèles Standard du dashboard.
+- **Cartel Pro** : génération documentée, modèle documenté
+  `cartel/kira-3.0-image` s’il est activé pour la clé. Seuls le modèle et
+  la description sont envoyés, la taille n’étant pas documentée. Pour les
+  invités, Pro reste réservé aux personnes autorisées individuellement ;
+  le code commun n’y a jamais accès.
+- **Cartel Max** : les modèles image sont encore annoncés « coming soon »
+  et aucun endpoint image n’est documenté. L’interface le dit simplement
+  et aucun faux modèle Max n’est proposé. L’architecture de détection est
+  prête pour plus tard.
+- Le navigateur ne parle qu’à cette origine. Les réponses en URL sont
+  récupérées et converties côté serveur : aucune URL de service n’est
+  exposée. Limites : 1 image à la fois, description de 4 000 caractères
+  maximum, taille et durée bornées, anti-abus et concurrence limitée.
+  Invité : 1 génération = 1 message, réservé avant l’appel et remboursé
+  en cas d’échec.
+
+En mode invité, les modèles sont séparés en Standard, Pro et Max. Les
 sélecteurs d’accès principal et latéral sont visibles comme dans
 l’interface principale ; les réglages de clés et le profil propriétaire
 restent masqués. Le serveur refuse tout modèle ou accès non autorisé.
+
+## Projets ZIP (v18)
+
+- Bouton **Projet ZIP** dans le chat principal et le chat latéral,
+  propriétaire comme invité. Décris un projet complet, choisis un modèle
+  avec le badge **Fichiers**, puis envoie. Cartel AI affiche une carte
+  avec le nom du ZIP, sa taille, le nombre de fichiers, la liste et un
+  aperçu de chaque fichier, puis **Télécharger le ZIP** et **Régénérer**.
+- Pour modifier un projet, active **Projet ZIP**, clique **+**, joins un
+  fichier texte ou code, plusieurs fichiers, ou un ZIP de projet, décris
+  la modification et envoie. Le ZIP rendu contient le projet final
+  complet, fichiers inchangés compris. Les ajouts, modifications et
+  suppressions sont résumés simplement.
+- Formats joints acceptés : texte, Markdown, JSON, HTML, CSS, JavaScript,
+  TypeScript, Python et autres fichiers de code texte courants, plus ZIP
+  contenant ces fichiers. Limites : 80 fichiers joints, 512 Ko par
+  fichier, 2 Mo joints au total, ZIP joint de 8 Mo maximum ; projet rendu
+  de 80 fichiers, 512 Ko par fichier et 4 Mo au total.
+- Sécurité : chemins relatifs sûrs uniquement, traversée `../`, chemins
+  absolus, binaires, exécutables et archives anormalement compressées
+  refusés. Aucun code généré n’est exécuté par Cartel AI. Un secret ou une
+  commande sensible repéré dans le projet est signalé avant partage ou
+  lancement. Vérifie toujours le code avant de l’utiliser.
+- Le ZIP est assemblé sans dépendance externe. L’historique local garde le
+  résumé, la liste et de courts aperçus, pas le gros fichier ZIP : après
+  rechargement de la page, clique **Régénérer** si le téléchargement n’est
+  plus en mémoire.
+- Invité : 1 création ou modification = 1 message. Pro reste réservé aux
+  personnes autorisées individuellement ; le code commun suit les accès
+  Standard et Max autorisés dans le dashboard, jamais Pro.
 
 ## Lancer et tester en local
 
@@ -339,7 +412,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 2.1.1
+package.json              npm start / npm test, version 2.3.0
 data/                     Données admin locales, ignorées par Git
 ```
 
