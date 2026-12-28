@@ -1,10 +1,56 @@
 'use strict';
-/* Cartel AI — dashboard admin v15.
+/* Cartel AI — dashboard admin v16.
    Rendu stable : les cartes utilisateurs sont créées une fois puis mises
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.
    Aucun secret n'est reçu ni affiché. */
+const APP_VERSION = '2.1.0';
 const $ = (selector) => document.querySelector(selector);
+/* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, requêtes
+   no-store, rechargement unique si un onglet restauré exécute une ancienne
+   version, sauf réglages non enregistrés. Session admin jamais effacée. */
+async function purgeBrowserCaches() {
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations.map((r) => r.unregister().catch(() => false)));
+    }
+  } catch { /* aucun service worker : cas normal */ }
+  try {
+    if ('caches' in window && window.caches.keys) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+    }
+  } catch { /* Cache Storage indisponible */ }
+}
+let versionCheckRunning = false;
+async function checkServedVersion() {
+  if (versionCheckRunning || settingsDirty) return;
+  versionCheckRunning = true;
+  try {
+    const res = await fetch('/api/health?check=' + Date.now(), {
+      credentials: 'same-origin', cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    const served = data && typeof data.version === 'string' ? data.version : '';
+    if (!served || served === APP_VERSION || settingsDirty) return;
+    const guard = 'cartel_ai_reloaded_for_' + served;
+    try {
+      if (sessionStorage.getItem(guard)) return;
+      sessionStorage.setItem(guard, '1');
+    } catch { /* sessionStorage indisponible */ }
+    window.location.reload();
+  } catch { /* hors ligne */ }
+  finally { versionCheckRunning = false; }
+}
+purgeBrowserCaches();
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) checkServedVersion();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkServedVersion();
+});
 const esc = (value) => String(value == null ? '' : value)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -18,14 +64,14 @@ let currentStats = null;
 let activeFilter = 'all';
 let searchText = '';
 const guestCards = new Map(); // id -> { el, refs, signature }
-const editDrafts = new Map(); // id -> { name, messageQuota }
+const editDrafts = new Map(); // id -> { name, messageQuota, proAllowed }
 const editingGuests = new Set();
 const busyGuests = new Set();
 let confirmResolver = null;
 
 async function api(path, options) {
   const response = await fetch(path, Object.assign({
-    credentials: 'same-origin',
+    credentials: 'same-origin', cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
   }, options || {}));
   const data = await response.json().catch(() => ({}));
@@ -158,8 +204,10 @@ function matchesFilter(guest) {
   if (activeFilter === 'pending' && guest.codeStatus !== 'pending') return false;
   if (activeFilter === 'revoked' && guest.codeStatus !== 'revoked') return false;
   if (activeFilter === 'online' && !guest.online) return false;
+  if (activeFilter === 'pro' && !guest.proAllowed) return false;
   if (!searchText) return true;
-  return (guestTitle(guest) + ' ' + guest.shortId + ' ' + statusLabel(guest))
+  return (guestTitle(guest) + ' ' + guest.shortId + ' ' + statusLabel(guest) +
+    (guest.proAllowed ? ' pro autorisé' : ''))
     .toLowerCase().includes(searchText);
 }
 function createGuestCard(guest) {
@@ -176,6 +224,7 @@ function createGuestCard(guest) {
           <span class="pill offline" data-ref="online-pill">Hors ligne</span>
           <span class="pill used" data-ref="status-pill">Actif</span>
           <span class="pill generating" data-ref="generating-pill" hidden>Réponse…</span>
+          <span class="pill pro" data-ref="pro-pill" hidden>Pro autorisé</span>
         </div>
       </div>
     </div>
@@ -199,6 +248,8 @@ function createGuestCard(guest) {
         <label class="field"><span>Nombre de messages</span>
           <input type="number" min="1" max="1000000" step="1" data-edit-quota aria-label="Nombre de messages"></label>
       </div>
+      <label class="check" data-ref="edit-pro-wrap"><input type="checkbox" data-edit-pro>
+        <span>Autoriser Cartel Pro<small>Seule cette personne verra Pro et tous ses modèles.</small></span></label>
       <div class="quick-actions">
         <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="10">+10</button>
         <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="50">+50</button>
@@ -214,6 +265,7 @@ function createGuestCard(guest) {
   el.querySelectorAll('[data-ref]').forEach((node) => { refs[node.dataset.ref] = node; });
   refs.editName = el.querySelector('[data-edit-name]');
   refs.editQuota = el.querySelector('[data-edit-quota]');
+  refs.editPro = el.querySelector('[data-edit-pro]');
   const record = { el, refs, signature: '' };
   guestCards.set(guest.id, record);
   setTimeout(() => el.classList.remove('enter'), 650);
@@ -258,6 +310,7 @@ function updateGuestCard(guest) {
   refs['status-pill'].className = 'pill ' + (guest.codeStatus || 'used');
   refs['status-pill'].textContent = statusLabel(guest);
   refs['generating-pill'].hidden = !guest.generating;
+  refs['pro-pill'].hidden = !guest.proAllowed;
 
   {
     const total = Math.max(1, Number(guest.messageQuota) || 100);
@@ -285,6 +338,7 @@ function updateGuestCard(guest) {
   const editing = editingGuests.has(guest.id);
   refs['edit-panel'].hidden = !editing;
   refs.editName.closest('.field').hidden = !named;
+  refs['edit-pro-wrap'].hidden = !named;
   if (editing) {
     const draft = editDrafts.get(guest.id) || {};
     if (document.activeElement !== refs.editName) {
@@ -292,6 +346,10 @@ function updateGuestCard(guest) {
     }
     if (document.activeElement !== refs.editQuota) {
       refs.editQuota.value = draft.messageQuota != null ? draft.messageQuota : guest.messageQuota;
+    }
+    if (document.activeElement !== refs.editPro) {
+      refs.editPro.checked = draft.proAllowed != null
+        ? Boolean(draft.proAllowed) : Boolean(guest.proAllowed);
     }
   }
   renderGuestActions(record, guest);
@@ -340,6 +398,7 @@ function renderGuests(stats) {
   $('#count-pending').textContent = stats.guests.filter((g) => g.codeStatus === 'pending').length;
   $('#count-online').textContent = stats.guests.filter((g) => g.online).length;
   $('#count-revoked').textContent = stats.guests.filter((g) => g.codeStatus === 'revoked').length;
+  $('#count-pro').textContent = stats.guests.filter((g) => g.proAllowed).length;
 }
 function renderSettings(stats) {
   if (settingsDirty) return;
@@ -357,7 +416,8 @@ function renderSettings(stats) {
   $('#set-access-standard').checked = s.allowedAccess.standard;
   $('#set-access-pro').checked = s.allowedAccess.pro;
   $('#set-access-max').checked = !!(s.allowedAccess && s.allowedAccess.max);
-  $('#set-models').value = s.allowedModels.join('\n');
+  $('#set-models-standard').value =
+    (s.allowedModelsStandard || s.allowedModels || []).join('\n');
   $('#set-models-max').value = (s.allowedModelsMax || []).join('\n');
 }
 function renderStats(stats) {
@@ -381,6 +441,15 @@ function renderStats(stats) {
   $('#config-max').textContent = config.maxKeyPresent ? 'Présente ✓' : 'Absente';
   $('#config-guest').textContent = config.guestConfigured ? 'Oui ✓' : 'Non';
   $('#config-data').textContent = config.dataReady ? 'Oui ✓' : 'Problème';
+  const diagnostics = $('#access-diagnostics');
+  if (diagnostics) {
+    diagnostics.textContent = '';
+    for (const item of stats.accessDiagnostics || []) {
+      const li = document.createElement('li');
+      li.textContent = item.message;
+      diagnostics.appendChild(li);
+    }
+  }
 
   renderGuests(stats);
   renderSettings(stats);
@@ -475,7 +544,15 @@ $('#guest-list').addEventListener('input', (event) => {
   const draft = editDrafts.get(id) || {};
   if (event.target.matches('[data-edit-name]')) draft.name = event.target.value;
   if (event.target.matches('[data-edit-quota]')) draft.messageQuota = event.target.value;
+  if (event.target.matches('[data-edit-pro]')) draft.proAllowed = event.target.checked;
   editDrafts.set(id, draft);
+});
+$('#guest-list').addEventListener('change', (event) => {
+  const card = event.target.closest('[data-guest-id]');
+  if (!card || !event.target.matches('[data-edit-pro]')) return;
+  const draft = editDrafts.get(card.dataset.guestId) || {};
+  draft.proAllowed = event.target.checked;
+  editDrafts.set(card.dataset.guestId, draft);
 });
 $('#guest-list').addEventListener('click', async (event) => {
   const button = event.target.closest('[data-action]');
@@ -489,7 +566,8 @@ $('#guest-list').addEventListener('click', async (event) => {
       if (editingGuests.has(guest.id)) editingGuests.delete(guest.id);
       else {
         editingGuests.add(guest.id);
-        editDrafts.set(guest.id, { name: guest.name || '', messageQuota: guest.messageQuota });
+        editDrafts.set(guest.id, { name: guest.name || '',
+          messageQuota: guest.messageQuota, proAllowed: Boolean(guest.proAllowed) });
       }
       renderGuests(currentStats);
       return;
@@ -501,7 +579,8 @@ $('#guest-list').addEventListener('click', async (event) => {
       return;
     }
     if (action === 'quota-add') {
-      const draft = editDrafts.get(guest.id) || { name: guest.name, messageQuota: guest.messageQuota };
+      const draft = editDrafts.get(guest.id) || { name: guest.name,
+        messageQuota: guest.messageQuota, proAllowed: Boolean(guest.proAllowed) };
       draft.messageQuota = Math.min(1000000,
         Math.max(1, Number(draft.messageQuota) || guest.messageQuota || 0) + Number(button.dataset.amount));
       editDrafts.set(guest.id, draft);
@@ -515,9 +594,15 @@ $('#guest-list').addEventListener('click', async (event) => {
       if (guest.kind === 'named' && name && name !== guest.name) {
         await guestAction(guest, 'rename', { body: { name } });
       }
-      const latest = currentStats.guests.find((item) => item.id === guest.id) || guest;
+      let latest = currentStats.guests.find((item) => item.id === guest.id) || guest;
       if (messageQuota !== latest.messageQuota) {
         await guestAction(latest, 'quota', { body: { messageQuota } });
+        latest = currentStats.guests.find((item) => item.id === guest.id) || latest;
+      }
+      const proAllowed = draft.proAllowed != null
+        ? Boolean(draft.proAllowed) : Boolean(latest.proAllowed);
+      if (latest.kind === 'named' && proAllowed !== Boolean(latest.proAllowed)) {
+        await guestAction(latest, 'pro-access', { body: { proAllowed } });
       }
       editingGuests.delete(guest.id);
       editDrafts.delete(guest.id);
@@ -624,9 +709,11 @@ $('#create-guest-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         name: $('#new-guest-name').value,
         messageQuota: Number($('#new-guest-quota').value),
+        proAllowed: $('#new-guest-pro').checked,
       }),
     });
     $('#new-guest-name').value = '';
+    $('#new-guest-pro').checked = false;
     activeFilter = 'all';
     searchText = '';
     $('#guest-search').value = '';
@@ -648,6 +735,23 @@ $('#btn-hide-invitation').addEventListener('click', () => {
   $('#invitation-code-panel').hidden = true;
   $('#invitation-code-value').textContent = '';
 });
+$('#btn-pro-test').addEventListener('click', async () => {
+  const button = $('#btn-pro-test');
+  const result = $('#pro-test-result');
+  button.disabled = true;
+  result.textContent = 'Test en cours…';
+  try {
+    const data = await api('/api/admin/pro-test', { method: 'POST', body: '{}' });
+    if (data.stats) renderStats(data.stats);
+    result.textContent = data.message || '';
+    setMessage(data.message || 'Test Pro terminé.', !data.ok);
+  } catch (error) {
+    result.textContent = error.message;
+    setMessage(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
 $('#settings-form').addEventListener('input', () => { settingsDirty = true; });
 $('#settings-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -666,7 +770,7 @@ $('#settings-form').addEventListener('submit', async (event) => {
       pro: $('#set-access-pro').checked,
       max: $('#set-access-max').checked,
     },
-    allowedModels: $('#set-models').value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean),
+    allowedModelsStandard: $('#set-models-standard').value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean),
     allowedModelsMax: $('#set-models-max').value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean),
   };
   try {

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v15-messages">
+<meta name="cartel-ai-version" content="v16-pro">
 <title>Cartel AI — Administration</title>
 <style>
 :root{--bg:#07090f;--panel:#10131d;--panel2:#151a28;--panel3:#1c2233;--line:#232b40;
@@ -117,6 +117,7 @@ font-weight:850;font-size:18px;color:#fff}
 .pill.pending{background:rgba(232,182,76,.12);color:var(--gold);border:1px solid rgba(232,182,76,.4)}
 .pill.used{background:rgba(98,168,255,.12);color:#9cc4ff;border:1px solid rgba(98,168,255,.36)}
 .pill.revoked{background:rgba(229,72,77,.13);color:#ff8a8e;border:1px solid rgba(229,72,77,.42)}
+.pill.pro{background:rgba(178,132,255,.14);color:#cdb2ff;border:1px solid rgba(178,132,255,.42)}
 .pill.generating{background:rgba(255,122,89,.14);color:#ffb199;border:1px solid rgba(255,122,89,.4)}
 .quota-box{margin-top:16px;background:rgba(7,9,15,.36);border:1px solid var(--line-soft);
 border-radius:15px;padding:13px 14px}
@@ -253,6 +254,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
             <button class="chip" type="button" data-filter="pending">En attente <b id="count-pending">0</b></button>
             <button class="chip" type="button" data-filter="online">En ligne <b id="count-online">0</b></button>
             <button class="chip" type="button" data-filter="revoked">Révoqués <b id="count-revoked">0</b></button>
+            <button class="chip" type="button" data-filter="pro">Pro <b id="count-pro">0</b></button>
           </div>
         </div>
         <div id="guest-list" class="guest-list" aria-live="polite"></div>
@@ -274,6 +276,8 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
               <input id="new-guest-name" type="text" maxlength="60" autocomplete="off" placeholder="Ex. Amina" required></label>
             <label class="field"><span>Nombre de messages</span>
               <input id="new-guest-quota" type="number" min="1" max="1000000" step="1" value="100" required></label>
+            <label class="check"><input id="new-guest-pro" type="checkbox">
+              <span>Autoriser Cartel Pro<small>Seule cette personne verra Pro et tous ses modèles.</small></span></label>
             <p id="create-guest-error" class="error" role="alert"></p>
             <button class="btn-primary" type="submit" style="width:100%">Créer l’invité</button>
           </form>
@@ -319,12 +323,13 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
             <label class="check"><input id="set-access-standard" type="checkbox">
               <span>Cartel Standard<small>Visible par les invités.</small></span></label>
             <label class="check"><input id="set-access-pro" type="checkbox">
-              <span>Cartel Pro<small>Visible par les invités.</small></span></label>
+              <span>Cartel Pro<small>Seules les personnes autorisées individuellement le verront.</small></span></label>
             <label class="check"><input id="set-access-max" type="checkbox">
               <span>Cartel Max<small>105 modèles gratuits jusqu’au 1er janvier 2027.</small></span></label>
-            <label class="field"><span>Modèles Standard / Pro, un par ligne</span>
-              <textarea id="set-models" rows="5" spellcheck="false" required></textarea></label>
-            <label class="field"><span>Modèles Cartel Max, un par ligne (* pour les 105)</span>
+            <label class="field"><span>Modèles Standard, un par ligne</span>
+              <textarea id="set-models-standard" rows="5" spellcheck="false" required></textarea></label>
+            <p class="muted small">Modèles Pro : tous les modèles activés pour la clé serveur sont chargés automatiquement, sans liste manuelle.</p>
+            <label class="field"><span>Modèles Max, un par ligne (* pour les 105)</span>
               <textarea id="set-models-max" rows="5" spellcheck="false" required></textarea></label>
             <p id="settings-error" class="error" role="alert"></p>
             <button class="btn-primary" type="submit" style="width:100%">Enregistrer les réglages</button>
@@ -352,6 +357,11 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
             <div><b id="config-guest">—</b><span>Accès invité</span></div>
             <div><b id="config-data">—</b><span>Données enregistrées</span></div>
           </div>
+          <ul id="access-diagnostics" class="muted small" style="margin:12px 0 0;padding-left:18px;line-height:1.6"></ul>
+          <div class="actions" style="margin-top:12px">
+            <button id="btn-pro-test" class="btn-ghost btn-small" type="button">Tester la connexion Pro</button>
+          </div>
+          <p id="pro-test-result" class="muted small" role="status"></p>
         </section>
       </div>
     </div>
@@ -369,6 +379,6 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
-<script src="/admin.js?v=15"></script>
+<script src="/admin.js?v=18"></script>
 </body>
 </html>

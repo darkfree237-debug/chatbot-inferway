@@ -6,6 +6,63 @@
    identifiants de modèles affichés sont les identifiants publics neutres
    servis par le serveur. */
 const GUEST_MODE = window.location.pathname === '/invite' || window.location.pathname === '/invite/';
+const APP_VERSION = '2.1.0';
+/* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, toutes les
+   requêtes en no-store. Si un onglet restauré (bfcache) ou revenu au premier
+   plan exécute une ancienne version, il se recharge une fois vers la version
+   servie, sauf brouillon ou génération en cours. Conversations, clés et
+   session invité (localStorage/cookies) ne sont jamais effacées. */
+async function purgeBrowserCaches() {
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations.map((r) => r.unregister().catch(() => false)));
+    }
+  } catch { /* aucun service worker : cas normal */ }
+  try {
+    if ('caches' in window && window.caches.keys) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+    }
+  } catch { /* Cache Storage indisponible */ }
+}
+let versionCheckRunning = false;
+async function checkServedVersion() {
+  if (versionCheckRunning) return;
+  versionCheckRunning = true;
+  try {
+    const res = await fetch('/api/health?check=' + Date.now(), {
+      credentials: 'same-origin', cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    const served = data && typeof data.version === 'string' ? data.version : '';
+    if (!served || served === APP_VERSION) return;
+    const guard = 'cartel_ai_reloaded_for_' + served;
+    try {
+      if (sessionStorage.getItem(guard)) return;
+    } catch { /* sessionStorage indisponible */ }
+    const draft = ['#input', '#side-input'].some((sel) => {
+      const el = document.querySelector(sel);
+      return el && el.value && el.value.trim();
+    });
+    const generating = ['#stop-btn', '#side-stop'].some((sel) => {
+      const el = document.querySelector(sel);
+      return el && !el.hidden;
+    });
+    if (draft || generating) return;
+    try { sessionStorage.setItem(guard, '1'); } catch { /* ignore */ }
+    window.location.reload();
+  } catch { /* hors ligne : on garde l'interface actuelle */ }
+  finally { versionCheckRunning = false; }
+}
+purgeBrowserCaches();
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) checkServedVersion();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkServedVersion();
+});
 const LS_CONVS = GUEST_MODE ? 'cartel_ai_guest_conversations_v1' : 'cartel_ai_conversations_v1';
 const LS_ACTIVE = GUEST_MODE ? 'cartel_ai_guest_active_conversation' : 'cartel_ai_active_conversation';
 const LS_PROVIDER = GUEST_MODE ? 'cartel_ai_guest_provider' : 'cartel_ai_provider';
@@ -59,22 +116,22 @@ function displayModelId(id) { return publicModelId(id || ''); }
 function providerInfo(id) { return PROVIDERS[normalizeProviderId(id)]; }
 /* Tous les appels passent par le serveur, même origine, pour les trois accès. */
 function modelsRequest(info, key) {
-  if (GUEST_MODE) return fetch('/api/guest/models', { credentials: 'same-origin' });
+  if (GUEST_MODE) return fetch('/api/guest/models', { credentials: 'same-origin', cache: 'no-store' });
   return fetch('/api/proxy/models', {
-    method: 'POST',
+    method: 'POST', cache: 'no-store',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ access: info.id }),
   });
 }
 function chatRequest(info, key, payload, signal) {
   if (GUEST_MODE) return fetch('/api/guest/chat', {
-    method: 'POST',
+    method: 'POST', cache: 'no-store',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
   });
   return fetch('/api/proxy/chat', {
-    method: 'POST',
+    method: 'POST', cache: 'no-store',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify(Object.assign({}, payload, { access: info.id })), signal,
   });
@@ -110,7 +167,7 @@ function normalizeModel(m, provider) {
   return {
     id,
     label: typeof m.label === 'string' && m.label ? m.label : id.slice('cartel/'.length),
-    family: typeof m.family === 'string' && m.family ? m.family : providerInfo(provider).label,
+    family: GUEST_MODE ? '' : (typeof m.family === 'string' && m.family ? m.family : providerInfo(provider).label),
     ctx: typeof m.ctx === 'string' ? m.ctx : '',
     vision: typeof m.vision === 'boolean' ? m.vision : null,
     reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : null,
@@ -180,6 +237,7 @@ let modelTarget = 'main'; // 'main' | 'side' : quel sélecteur le modal alimente
 let sideStreaming = false;
 let sideAbortCtrl = null;
 let guestAuthorizedModels = [];
+let lastGuestModelsSignature = '';
 let guestHeartbeatTimer = null;
 let guestModelsLive = false;
 let guestEnabledKnown = true;
@@ -666,7 +724,34 @@ function applyGuestUi() {
 }
 function applyGuestPayload(data) {
   if (!data || typeof data !== 'object') return;
-  if (Array.isArray(data.models)) guestAuthorizedModels = data.models;
+  if (Array.isArray(data.models)) {
+    guestAuthorizedModels = data.models;
+    // Correction v15.2 : les modèles autorisés reçus en direct (login,
+    // heartbeat, événement SSE après un changement de réglages admin)
+    // reconstruisent les catégories sans reconnexion ni rechargement.
+    // Avant, ils étaient seulement stockés et l'affichage dépendait de
+    // la liste amont, qui pouvait faire disparaître Standard.
+    const signature = data.models
+      .map((m) => (m && m.access ? m.access : '') + ':' + (m && m.id ? m.id : ''))
+      .join('|');
+    if (signature !== lastGuestModelsSignature) {
+      lastGuestModelsSignature = signature;
+      for (const access of ['standard', 'pro', 'max']) {
+        modelsByProvider[access] = data.models
+          .filter((model) => model && model.access === access)
+          .map((model) => normalizeModel(model, access)).filter(Boolean);
+      }
+      ensureGuestModelSelection();
+      renderAccessOptions();
+      renderModelButton();
+      // Bascule Pro en direct : si l'autorisation vient d'être retirée,
+      // l'onglet et les modèles Pro disparaissent aussi de la modale
+      // ouverte, sans reconnexion.
+      const modal = $('#model-modal');
+      if (modal && !modal.hidden) renderModelList();
+      renderMessages();
+    }
+  }
   if (data.guest) renderGuestQuota(data.guest);
   if (data.available === false && data.authenticated && guestEnabledKnown) {
     guestEnabledKnown = false;
@@ -765,7 +850,7 @@ function hideGuestLogin() {
 }
 async function guestJson(path, options) {
   const res = await fetch(path, Object.assign({
-    credentials: 'same-origin',
+    credentials: 'same-origin', cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
   }, options || {}));
   const data = await res.json().catch(() => ({}));
@@ -815,6 +900,8 @@ async function fetchGuestModels() {
           .map((model) => normalizeModel(model, access)).filter(Boolean);
       }
       ensureGuestModelSelection();
+      renderAccessOptions();
+      renderModelButton();
     }
     throw error;
   }
@@ -826,7 +913,12 @@ async function fetchGuestModels() {
     liveByProvider[access] = true;
     errorByProvider[access] = '';
   }
-  if (Array.isArray(data.data)) guestAuthorizedModels = data.data;
+  if (Array.isArray(data.data)) {
+    guestAuthorizedModels = data.data;
+    lastGuestModelsSignature = data.data
+      .map((m) => (m && m.access ? m.access : '') + ':' + (m && m.id ? m.id : ''))
+      .join('|');
+  }
   guestModelsLive = true;
   ensureGuestModelSelection();
   renderAccessOptions();
@@ -976,7 +1068,7 @@ function renderModelList() {
   const info = providerInfo(prov);
   const list0 = modelsFor(prov);
   const q = ($('#model-search').value || '').toLowerCase();
-  const fam = $('#family-filter').value;
+  const fam = GUEST_MODE ? '' : $('#family-filter').value;
   const conv = activeConv();
   const current = modelTarget === 'side' && conv
     ? (sideProviderOf(conv) === prov ? ensureSide(conv).model : '')
@@ -995,11 +1087,18 @@ function renderModelList() {
       : (getKey(prov)
           ? 'Modèles ' + info.label + ' pas encore chargés en direct. Clique « Actualiser » pour les charger avec ta clé.'
           : 'Ajoute ta clé ' + info.label + ' puis « Actualiser » : la liste vient de ton compte.')));
-  const families = [...new Set(list0.map((m) => m.family))].sort();
   const sel = $('#family-filter');
-  const keep = sel.value;
-  sel.innerHTML = '<option value="">Toutes les familles</option>' +
-    families.map((f) => '<option' + (f === keep ? ' selected' : '') + '>' + esc(f) + '</option>').join('');
+  sel.hidden = GUEST_MODE;
+  sel.disabled = GUEST_MODE;
+  if (GUEST_MODE) {
+    sel.value = '';
+    sel.innerHTML = '<option value=""></option>';
+  } else {
+    const families = [...new Set(list0.map((m) => m.family))].sort();
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">Toutes les familles</option>' +
+      families.map((f) => '<option' + (f === keep ? ' selected' : '') + '>' + esc(f) + '</option>').join('');
+  }
   const avail = { free: list0.some((m) => m.free),
     vision: list0.some((m) => m.vision === true),
     reasoning: list0.some((m) => m.reasoning === true) };
@@ -1016,7 +1115,7 @@ function renderModelList() {
     if (q && !m.id.toLowerCase().includes(q) &&
         !displayModelId(m.id).toLowerCase().includes(q) &&
         !(m.label || '').toLowerCase().includes(q) &&
-        !(m.family || '').toLowerCase().includes(q)) return false;
+        (GUEST_MODE || !(m.family || '').toLowerCase().includes(q))) return false;
     if (fam && m.family !== fam) return false;
     if (modelFilter === 'free' && !m.free) return false;
     if (modelFilter === 'vision' && m.vision !== true) return false;
@@ -1033,7 +1132,7 @@ function renderModelList() {
       return 2;
     };
     return score(a) - score(b) ||
-      String(a.family || '').localeCompare(String(b.family || ''), 'fr') ||
+      (GUEST_MODE ? 0 : String(a.family || '').localeCompare(String(b.family || ''), 'fr')) ||
       String(a.label || a.id).localeCompare(String(b.label || b.id), 'fr');
   });
   $('#model-list').innerHTML = items.length ? ''
@@ -1046,7 +1145,7 @@ function renderModelList() {
     const btn = document.createElement('button');
     btn.className = 'model-item' + (m.id === current ? ' selected' : '');
     const tags = [
-      m.family, m.ctx ? 'contexte ' + m.ctx : '',
+      GUEST_MODE ? '' : m.family, m.ctx ? 'contexte ' + m.ctx : '',
       m.vision === true ? 'vision' : '', m.reasoning === true ? 'raisonnement' : '']
       .filter(Boolean).join(' · ');
     const price = GUEST_MODE
