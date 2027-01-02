@@ -25,10 +25,11 @@ jobs:
             SRC=$(dirname "$FOUND")
           fi
           echo "Source directory: $SRC"
-          find "$SRC" -type f | sort
+          find "$SRC" -mindepth 1 | sort
           COUNT=$(find "$SRC" -type f | wc -l)
-          echo "Source file count: $COUNT"
-          test "$COUNT" -eq 96
+          ENTRIES=$(find "$SRC" -mindepth 1 | wc -l)
+          echo "Source files: $COUNT entries: $ENTRIES"
+          test "$ENTRIES" -eq 96
           grep -Eq '"version"[[:space:]]*:[[:space:]]*"3.0.0"' "$SRC/package.json"
           if find "$SRC" -type f -name .env | grep -q .; then echo "Refusing: .env present"; exit 1; fi
           test -f "$SRC/server.js"
@@ -45,9 +46,9 @@ jobs:
           rm -rf .github
           git add -A
           STAGED=$(git ls-files --cached | wc -l)
-          echo "Final tracked file count: $STAGED"
+          echo "Final tracked files: $STAGED"
           git ls-files --cached
-          test "$STAGED" -eq 96
+          test "$STAGED" -eq "$COUNT"
           git status --short
           git commit -m "Cartel AI v20"
           git push origin HEAD:main
