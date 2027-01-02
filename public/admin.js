@@ -4,7 +4,7 @@
    à jour en place. Les événements temps réel ne reconstruisent plus toute
    la liste, donc focus, brouillons, scroll et animations restent propres.
    Aucun secret n'est reçu ni affiché. */
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const $ = (selector) => document.querySelector(selector);
 /* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, requêtes
    no-store, rechargement unique si un onglet restauré exécute une ancienne
@@ -63,6 +63,7 @@ let settingsDirty = false;
 let currentStats = null;
 let activeFilter = 'all';
 let searchText = '';
+let guestSort = 'recent';
 const guestCards = new Map(); // id -> { el, refs, signature }
 const editDrafts = new Map(); // id -> { name, messageQuota, proAllowed }
 const editingGuests = new Set();
@@ -192,7 +193,11 @@ function setLiveState(state, text) {
 }
 
 function guestTitle(guest) {
-  return guest.kind === 'named' ? (guest.name || 'Invité') : 'Invité ' + guest.shortId;
+  return guest.pseudo ? '@' + guest.pseudo
+    : (guest.kind === 'named' ? (guest.name || 'Invité') : 'Invité ' + guest.shortId);
+}
+function normalizeSearch(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 function statusLabel(guest) {
   if (guest.codeStatus === 'revoked') return 'Révoqué';
@@ -205,10 +210,12 @@ function matchesFilter(guest) {
   if (activeFilter === 'revoked' && guest.codeStatus !== 'revoked') return false;
   if (activeFilter === 'online' && !guest.online) return false;
   if (activeFilter === 'pro' && !guest.proAllowed) return false;
+  if (activeFilter === 'pseudo' && !guest.needsPseudo) return false;
   if (!searchText) return true;
-  return (guestTitle(guest) + ' ' + guest.shortId + ' ' + statusLabel(guest) +
-    (guest.proAllowed ? ' pro autorisé' : ''))
-    .toLowerCase().includes(searchText);
+  return normalizeSearch(guestTitle(guest) + ' ' + (guest.pseudo || '') + ' ' +
+    (guest.name || '') + ' ' + guest.shortId + ' ' + statusLabel(guest) +
+    (guest.proAllowed ? ' pro autorisé' : '') +
+    (guest.needsPseudo ? ' pseudo à choisir' : '')).includes(searchText);
 }
 function createGuestCard(guest) {
   const el = document.createElement('article');
@@ -225,6 +232,7 @@ function createGuestCard(guest) {
           <span class="pill used" data-ref="status-pill">Actif</span>
           <span class="pill generating" data-ref="generating-pill" hidden>Réponse…</span>
           <span class="pill pro" data-ref="pro-pill" hidden>Pro autorisé</span>
+          <span class="pill pseudo" data-ref="pseudo-pill" hidden>Pseudo à choisir</span>
         </div>
       </div>
     </div>
@@ -240,11 +248,14 @@ function createGuestCard(guest) {
       <div class="metric"><b data-ref="messages-total">0</b><span>messages au total</span></div>
     </div>
     <div class="guest-dates" data-ref="dates"></div>
+    <div class="guest-history" data-ref="pseudo-history"></div>
     <div class="guest-actions" data-ref="actions"></div>
     <div class="edit-panel" data-ref="edit-panel" hidden>
       <div class="edit-grid">
-        <label class="field"><span>Nom</span>
+        <label class="field"><span>Nom pour te repérer</span>
           <input type="text" maxlength="60" data-edit-name aria-label="Nom de l’invité"></label>
+        <label class="field"><span>Pseudo</span>
+          <input type="text" maxlength="24" data-edit-pseudo aria-label="Pseudo de l’invité" placeholder="Pseudo à choisir"></label>
         <label class="field"><span>Nombre de messages</span>
           <input type="number" min="1" max="1000000" step="1" data-edit-quota aria-label="Nombre de messages"></label>
       </div>
@@ -255,6 +266,7 @@ function createGuestCard(guest) {
         <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="50">+50</button>
         <button class="btn-ghost btn-small" type="button" data-action="quota-add" data-amount="100">+100</button>
         <button class="btn-ghost btn-small" type="button" data-action="reset-messages">Réinitialiser les messages utilisés</button>
+        <button class="btn-ghost btn-small" type="button" data-action="reset-pseudo">Réinitialiser le pseudo</button>
       </div>
       <div class="actions">
         <button class="btn-primary btn-small" type="button" data-action="save-edit">Enregistrer</button>
@@ -264,6 +276,7 @@ function createGuestCard(guest) {
   const refs = {};
   el.querySelectorAll('[data-ref]').forEach((node) => { refs[node.dataset.ref] = node; });
   refs.editName = el.querySelector('[data-edit-name]');
+  refs.editPseudo = el.querySelector('[data-edit-pseudo]');
   refs.editQuota = el.querySelector('[data-edit-quota]');
   refs.editPro = el.querySelector('[data-edit-pro]');
   const record = { el, refs, signature: '' };
@@ -302,15 +315,18 @@ function updateGuestCard(guest) {
   el.hidden = !matchesFilter(guest);
 
   const title = guestTitle(guest);
-  refs.avatar.textContent = title.trim().charAt(0).toUpperCase() || 'I';
+  refs.avatar.textContent = (guest.pseudo || title).replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || 'I';
   refs.name.textContent = title;
-  refs.sub.textContent = named ? 'Code personnel' : 'Code commun';
+  refs.sub.textContent = guest.needsPseudo ? 'Pseudo à choisir'
+    : (named && guest.name && guest.name !== guest.pseudo ? guest.name + ' · Code personnel'
+      : (named ? 'Code personnel' : 'Code commun'));
   refs['online-pill'].className = 'pill ' + (guest.online ? 'online' : 'offline');
   refs['online-pill'].textContent = guest.online ? 'En ligne' : 'Hors ligne';
   refs['status-pill'].className = 'pill ' + (guest.codeStatus || 'used');
   refs['status-pill'].textContent = statusLabel(guest);
   refs['generating-pill'].hidden = !guest.generating;
   refs['pro-pill'].hidden = !guest.proAllowed;
+  refs['pseudo-pill'].hidden = !guest.needsPseudo;
 
   {
     const total = Math.max(1, Number(guest.messageQuota) || 100);
@@ -334,6 +350,11 @@ function updateGuestCard(guest) {
     'Créé le ' + esc(formatDate(guest.createdAt)) + '<br>' +
     'Dernière activité : ' + esc(relativeTime(guest.lastSeenAt)) +
     (guest.revokedAt ? '<br>Révoqué le ' + esc(formatDate(guest.revokedAt)) : '');
+  const history = Array.isArray(guest.pseudoHistory) ? guest.pseudoHistory : [];
+  refs['pseudo-history'].textContent = history.length
+    ? 'Historique pseudo : ' + history.slice(-5).map((item) =>
+        '@' + item.pseudo + (item.at ? ' (' + formatDate(item.at) + ')' : '')).join(' → ')
+    : '';
 
   const editing = editingGuests.has(guest.id);
   refs['edit-panel'].hidden = !editing;
@@ -343,6 +364,9 @@ function updateGuestCard(guest) {
     const draft = editDrafts.get(guest.id) || {};
     if (document.activeElement !== refs.editName) {
       refs.editName.value = draft.name != null ? draft.name : (guest.name || '');
+    }
+    if (document.activeElement !== refs.editPseudo) {
+      refs.editPseudo.value = draft.pseudo != null ? draft.pseudo : (guest.pseudo || '');
     }
     if (document.activeElement !== refs.editQuota) {
       refs.editQuota.value = draft.messageQuota != null ? draft.messageQuota : guest.messageQuota;
@@ -359,7 +383,14 @@ function renderGuests(stats) {
   const list = $('#guest-list');
   const seen = new Set();
   const ordered = [];
-  for (const guest of stats.guests) {
+  const sortedGuests = [...stats.guests].sort((a, b) => {
+    if (guestSort === 'pseudo') return String(a.pseudo || a.name || '')
+      .localeCompare(String(b.pseudo || b.name || ''), 'fr');
+    if (guestSort === 'quota') return (b.messagesRemaining || 0) - (a.messagesRemaining || 0);
+    if (guestSort === 'activity') return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+  for (const guest of sortedGuests) {
     seen.add(guest.id);
     ordered.push(updateGuestCard(guest));
   }
@@ -399,6 +430,7 @@ function renderGuests(stats) {
   $('#count-online').textContent = stats.guests.filter((g) => g.online).length;
   $('#count-revoked').textContent = stats.guests.filter((g) => g.codeStatus === 'revoked').length;
   $('#count-pro').textContent = stats.guests.filter((g) => g.proAllowed).length;
+  $('#count-pseudo').textContent = stats.guests.filter((g) => g.needsPseudo).length;
 }
 function renderSettings(stats) {
   if (settingsDirty) return;
@@ -545,6 +577,7 @@ $('#guest-list').addEventListener('input', (event) => {
   const id = card.dataset.guestId;
   const draft = editDrafts.get(id) || {};
   if (event.target.matches('[data-edit-name]')) draft.name = event.target.value;
+  if (event.target.matches('[data-edit-pseudo]')) draft.pseudo = event.target.value;
   if (event.target.matches('[data-edit-quota]')) draft.messageQuota = event.target.value;
   if (event.target.matches('[data-edit-pro]')) draft.proAllowed = event.target.checked;
   editDrafts.set(id, draft);
@@ -568,7 +601,7 @@ $('#guest-list').addEventListener('click', async (event) => {
       if (editingGuests.has(guest.id)) editingGuests.delete(guest.id);
       else {
         editingGuests.add(guest.id);
-        editDrafts.set(guest.id, { name: guest.name || '',
+        editDrafts.set(guest.id, { name: guest.name || '', pseudo: guest.pseudo || '',
           messageQuota: guest.messageQuota, proAllowed: Boolean(guest.proAllowed) });
       }
       renderGuests(currentStats);
@@ -581,7 +614,7 @@ $('#guest-list').addEventListener('click', async (event) => {
       return;
     }
     if (action === 'quota-add') {
-      const draft = editDrafts.get(guest.id) || { name: guest.name,
+      const draft = editDrafts.get(guest.id) || { name: guest.name, pseudo: guest.pseudo || '',
         messageQuota: guest.messageQuota, proAllowed: Boolean(guest.proAllowed) };
       draft.messageQuota = Math.min(1000000,
         Math.max(1, Number(draft.messageQuota) || guest.messageQuota || 0) + Number(button.dataset.amount));
@@ -597,6 +630,11 @@ $('#guest-list').addEventListener('click', async (event) => {
         await guestAction(guest, 'rename', { body: { name } });
       }
       let latest = currentStats.guests.find((item) => item.id === guest.id) || guest;
+      const pseudo = String(draft.pseudo == null ? (latest.pseudo || '') : draft.pseudo).trim();
+      if (pseudo && pseudo !== (latest.pseudo || '')) {
+        await guestAction(latest, 'pseudo', { body: { pseudo } });
+        latest = currentStats.guests.find((item) => item.id === guest.id) || latest;
+      }
       if (messageQuota !== latest.messageQuota) {
         await guestAction(latest, 'quota', { body: { messageQuota } });
         latest = currentStats.guests.find((item) => item.id === guest.id) || latest;
@@ -650,6 +688,14 @@ $('#guest-list').addEventListener('click', async (event) => {
       setMessage('Messages réinitialisés.');
       return;
     }
+    if (action === 'reset-pseudo') {
+      if (!await askConfirm('Réinitialiser le pseudo de ' + guestTitle(guest) + ' ?',
+        'Il devra choisir un nouveau pseudo. Son historique reste visible.',
+        'Réinitialiser')) return;
+      await guestAction(guest, 'reset-pseudo');
+      setMessage('Pseudo réinitialisé.');
+      return;
+    }
     if (action === 'revoke') {
       if (!await askConfirm('Révoquer ' + guestTitle(guest) + ' ?',
         'Son accès sera coupé. Tu pourras le rétablir ou le supprimer.',
@@ -678,10 +724,14 @@ document.querySelectorAll('[data-filter]').forEach((button) => {
   });
 });
 $('#guest-search').addEventListener('input', (event) => {
-  searchText = event.target.value.trim().toLowerCase();
+  searchText = normalizeSearch(event.target.value.trim());
   if (currentStats) renderGuests(currentStats);
 });
 
+$('#guest-sort').addEventListener('change', (event) => {
+  guestSort = event.target.value;
+  if (currentStats) renderGuests(currentStats);
+});
 $('#login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('#login-error').textContent = '';

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="cartel-ai-version" content="v18-zip">
+<meta name="cartel-ai-version" content="v19-pro-pseudo">
 <title>Cartel AI — Administration</title>
 <style>
 :root{--bg:#07090f;--panel:#10131d;--panel2:#151a28;--panel3:#1c2233;--line:#232b40;
@@ -90,7 +90,7 @@ font-variant-numeric:tabular-nums}
 .search input{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:999px;
 padding:11px 15px 11px 42px;outline:none;transition:border-color .2s,box-shadow .2s}
 .search input:focus{border-color:rgba(229,72,77,.72);box-shadow:0 0 0 4px rgba(229,72,77,.12)}
-.filters{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+.filters{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.guest-sort{border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:12px;padding:10px 12px}.pill.pseudo{background:rgba(229,72,77,.16);color:#ffb3b6;border-color:rgba(229,72,77,.38)}.guest-history{color:var(--muted);font-size:12.5px;line-height:1.55;margin-top:10px}
 .chip{border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:999px;
 padding:8px 12px;font-size:13px;font-weight:700;transition:all .2s ease}
 .chip:hover{color:var(--text);transform:translateY(-1px)}
@@ -246,7 +246,7 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
         <div class="toolbar">
           <label class="search">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
-            <input id="guest-search" type="search" placeholder="Rechercher un invité…" aria-label="Rechercher un invité">
+            <input id="guest-search" type="search" placeholder="Rechercher un pseudo ou un nom…" aria-label="Rechercher un pseudo ou un nom">
           </label>
           <div class="filters" role="group" aria-label="Filtrer les invités">
             <button class="chip active" type="button" data-filter="all">Tous <b id="count-all">0</b></button>
@@ -255,6 +255,11 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
             <button class="chip" type="button" data-filter="online">En ligne <b id="count-online">0</b></button>
             <button class="chip" type="button" data-filter="revoked">Révoqués <b id="count-revoked">0</b></button>
             <button class="chip" type="button" data-filter="pro">Pro <b id="count-pro">0</b></button>
+            <button class="chip" type="button" data-filter="pseudo">Pseudo à choisir <b id="count-pseudo">0</b></button>
+            <select id="guest-sort" class="guest-sort" aria-label="Trier les invités">
+              <option value="recent">Plus récents</option><option value="pseudo">Pseudo</option>
+              <option value="quota">Messages restants</option><option value="activity">Activité</option>
+            </select>
           </div>
         </div>
         <div id="guest-list" class="guest-list" aria-live="polite"></div>
@@ -269,10 +274,10 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
         <section class="card" aria-labelledby="create-title">
           <div class="section-title">
             <div><h2 id="create-title">Nouvel invité</h2>
-              <p>Nom, nombre de messages et code à usage unique.</p></div>
+              <p>Nom pour te repérer, nombre de messages et code à usage unique. L’invité choisira son pseudo à sa première connexion.</p></div>
           </div>
           <form id="create-guest-form">
-            <label class="field"><span>Nom de l’invité</span>
+            <label class="field"><span>Nom pour te repérer</span>
               <input id="new-guest-name" type="text" maxlength="60" autocomplete="off" placeholder="Ex. Amina" required></label>
             <label class="field"><span>Nombre de messages</span>
               <input id="new-guest-quota" type="number" min="1" max="1000000" step="1" value="100" required></label>
@@ -379,6 +384,6 @@ transition-duration:.001s!important;scroll-behavior:auto!important}}
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
-<script src="/admin.js?v=22"></script>
+<script src="/admin.js?v=23"></script>
 </body>
 </html>

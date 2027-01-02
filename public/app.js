@@ -1,7 +1,7 @@
 'use strict';
 /* Cartel AI — interface, trois accès : Standard, Pro, Max. */
 const GUEST_MODE = window.location.pathname === '/invite' || window.location.pathname === '/invite/';
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 /* Anti-cache v15.1 : aucun service worker, aucun Cache Storage, toutes les
    requêtes en no-store. Si un onglet restauré (bfcache) ou revenu au premier
    plan exécute une ancienne version, il se recharge une fois vers la version
@@ -478,6 +478,15 @@ function saveConversations() {
   if (activeId) localStorage.setItem(LS_ACTIVE, activeId);
 }
 function getKey(provider) { return GUEST_MODE ? '' : (localStorage.getItem(providerInfo(provider || activeProvider).lsKey) || ''); }
+let proKeyMigrationNeeded = false;
+if (!GUEST_MODE) {
+  const storedProKey = localStorage.getItem(PROVIDERS.pro.lsKey) || '';
+  const expectedPrefix = 's' + 'k-';
+  if (storedProKey && !storedProKey.startsWith(expectedPrefix)) {
+    localStorage.removeItem(PROVIDERS.pro.lsKey);
+    proKeyMigrationNeeded = true;
+  }
+}
 function activeConv() { return conversations.find((c) => c.id === activeId) || null; }
 function modelMeta(id, provider) {
   const prov = provider || activeProvider;
@@ -977,7 +986,7 @@ function applyGuestPayload(data) {
     const modal = $('#model-modal');
     if (modal && !modal.hidden) renderModelList();
   }
-  if (data.guest) renderGuestQuota(data.guest);
+  if (data.guest) { renderGuestQuota(data.guest); syncGuestPseudoOverlay(); }
   if (data.available === false && data.authenticated && guestEnabledKnown) {
     guestEnabledKnown = false;
     showError('L’accès invité est coupé pour le moment.');
@@ -1011,7 +1020,7 @@ function renderGuestQuota(profile) {
   const topQuotaValue = $('#guest-quota-top-value');
   if (topQuota) topQuota.hidden = false;
   if (topQuotaValue) topQuotaValue.textContent = fmtInt(remaining);
-  const quotaSignature = [guest.name, total, used, remaining].join('|');
+  const quotaSignature = [guest.pseudo, guest.name, total, used, remaining].join('|');
   if (quota && quotaSignature !== lastGuestQuotaSignature && lastGuestQuotaSignature) {
     quota.classList.remove('quota-pulse');
     void quota.offsetWidth;
@@ -1019,13 +1028,16 @@ function renderGuestQuota(profile) {
     setTimeout(() => quota.classList.remove('quota-pulse'), 700);
   }
   lastGuestQuotaSignature = quotaSignature;
-  const name = guest.kind === 'named' && guest.name ? guest.name : 'Invité';
+  const name = guest.pseudo || (guest.kind === 'named' && guest.name ? guest.name : 'Invité');
   const nameEl = $('#guest-name');
   const avatar = $('#guest-avatar');
   const subtitle = $('#guest-subtitle');
   if (nameEl) nameEl.textContent = name;
-  if (avatar) avatar.textContent = name.trim().charAt(0).toUpperCase() || 'I';
-  if (subtitle) subtitle.textContent = fmtInt(remaining) + ' messages restants';
+  if (avatar) avatar.textContent = name.replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || 'I';
+  if (subtitle) subtitle.textContent = (guest.kind === 'named' && guest.name && guest.pseudo && guest.name !== guest.pseudo
+    ? guest.name + ' · ' : '') + fmtInt(remaining) + ' messages restants';
+  const topPseudo = $('#guest-pseudo-top');
+  if (topPseudo) topPseudo.textContent = guest.pseudo ? '@' + guest.pseudo : '';
   if (!quota) return;
   quota.hidden = false;
   const percentEl = $('#guest-quota-percent');
@@ -1088,6 +1100,35 @@ function hideGuestLogin() {
   const error = $('#guest-login-error');
   if (error) error.textContent = '';
 }
+function showGuestPseudo(changeMode) {
+  if (!GUEST_MODE) return;
+  const overlay = $('#guest-pseudo-overlay');
+  if (!overlay) return;
+  overlay.hidden = false;
+  const title = $('#guest-pseudo-title');
+  const text = $('#guest-pseudo-text');
+  const input = $('#guest-pseudo-input');
+  const cancel = $('#guest-pseudo-cancel');
+  const error = $('#guest-pseudo-error');
+  const suggestions = $('#guest-pseudo-suggestions');
+  if (title) title.textContent = changeMode ? 'Changer de pseudo' : 'Choisis ton pseudo';
+  if (text) text.textContent = changeMode
+    ? 'Ton nouveau pseudo sera visible dans ton espace.'
+    : 'Il te permettra d’être reconnu facilement. Il doit être unique.';
+  if (input) input.value = changeMode && guestProfile ? (guestProfile.pseudo || '') : '';
+  if (cancel) cancel.hidden = !changeMode;
+  if (error) error.textContent = '';
+  if (suggestions) suggestions.innerHTML = '';
+  if (input) setTimeout(() => { input.focus(); input.select(); }, 50);
+}
+function hideGuestPseudo() {
+  const overlay = $('#guest-pseudo-overlay');
+  if (overlay) overlay.hidden = true;
+}
+function syncGuestPseudoOverlay() {
+  if (!GUEST_MODE || !guestProfile) return;
+  if (guestProfile.needsPseudo || !guestProfile.pseudo) showGuestPseudo(false);
+}
 async function guestJson(path, options) {
   const res = await fetch(path, Object.assign({
     credentials: 'same-origin', cache: 'no-store',
@@ -1098,6 +1139,7 @@ async function guestJson(path, options) {
     const err = new Error(data && data.error && data.error.message
       ? data.error.message : 'Une erreur est survenue. Réessaie.');
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -1235,6 +1277,7 @@ function stopGuestHeartbeat() {
 async function afterGuestLogin(data) {
   applyGuestPayload(data);
   hideGuestLogin();
+  syncGuestPseudoOverlay();
   startGuestHeartbeat();
   try {
     await fetchGuestModels();
@@ -1300,11 +1343,21 @@ async function fetchModels(provider) {
   errorByProvider[prov] = '';
   const conv = activeConv();
   const firstChat = list.find((model) => model.imageGeneration !== true) || list[0];
+  // Migration Pro v19 : un ancien modèle absent du nouveau liste
+  // n'est pas réutilisé en silence, l'utilisateur en choisit un nouveau.
+  for (const item of conversations) {
+    if (providerOf(item) === prov && item.model &&
+        !list.some((model) => model.id === item.model)) item.model = '';
+    const itemSide = ensureSide(item);
+    if (itemSide.provider === prov && itemSide.model &&
+        !list.some((model) => model.id === itemSide.model)) itemSide.model = '';
+  }
   if (conv && providerOf(conv) === prov && !conv.model) conv.model = firstChat.id;
   if (conv) {
     const side = ensureSide(conv);
     if (side.provider === prov && !side.model) side.model = firstChat.id;
   }
+  saveConversations();
   return true;
 }
 
@@ -1450,7 +1503,8 @@ function renderKeyStatus() {
     const { input, status } = keyEls(prov);
     if (!input || !status) continue;
     const has = !!getKey(prov);
-    status.textContent = has ? 'Enregistrée ✓' : '';
+    status.textContent = has ? 'Enregistrée ✓'
+      : (prov === 'pro' && proKeyMigrationNeeded ? 'Colle ta nouvelle clé Cartel Pro.' : '');
     input.value = '';
     input.placeholder = has ? '••••••••••••' : 'Colle ta clé ici';
   }
@@ -1517,9 +1571,9 @@ function buildPayload(conv) {
     }
   }
   const payload = { model: conv.model, messages, stream: true };
-  // Cartel Pro : aucun temperature ni reasoning_effort envoyés, aucun
-  // réglage d'effort n'est documenté et certains modèles les refusent.
-  if (providerOf(conv) !== 'pro' && typeof conv.temperature === 'number') {
+  // Cartel Pro : temperature documentée ; aucun effort envoyé, car
+  // aucun réglage d'effort n'est documenté.
+  if (typeof conv.temperature === 'number') {
     payload.temperature = conv.temperature;
   }
   if (conv.maxTokens) payload.max_tokens = Number(conv.maxTokens);
@@ -1868,7 +1922,7 @@ async function generateSide() {
   paint();
   let payload = { model: side.model, stream: true,
     messages: sideContextMessages({ ...conv, side: { ...side, messages: side.messages.slice(0, -1) } }) };
-  if (prov !== 'pro' && typeof conv.temperature === 'number') {
+  if (typeof conv.temperature === 'number') {
     payload.temperature = conv.temperature;
   }
   if (prov !== 'pro') {
@@ -3138,11 +3192,49 @@ function init() {
       stopGuestEvents();
       stopGuestHeartbeat();
       guestProfile = null;
+      hideGuestPseudo();
       renderGuestQuota(null);
       guestModelsLive = false;
       showGuestLogin('');
       closeSidebarMobile();
     });
+    const pseudoForm = $('#guest-pseudo-form');
+    if (pseudoForm) pseudoForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const errorEl = $('#guest-pseudo-error');
+      const suggestionsEl = $('#guest-pseudo-suggestions');
+      if (errorEl) errorEl.textContent = '';
+      if (suggestionsEl) suggestionsEl.innerHTML = '';
+      try {
+        const data = await guestJson('/api/guest/pseudo', {
+          method: 'POST',
+          body: JSON.stringify({ pseudo: $('#guest-pseudo-input').value }),
+        });
+        applyGuestPayload(data);
+        hideGuestPseudo();
+        await fetchGuestModels().catch(() => {});
+        renderAll();
+      } catch (error) {
+        if (errorEl) errorEl.textContent = error.message;
+        const suggestions = error.data && Array.isArray(error.data.suggestions)
+          ? error.data.suggestions : [];
+        if (suggestionsEl && suggestions.length) {
+          suggestionsEl.innerHTML = '<span>Idées libres :</span>' + suggestions.map((item) =>
+            '<button type="button" class="chip" data-pseudo-suggestion="' + esc(item) + '">' +
+            esc(item) + '</button>').join('');
+          suggestionsEl.querySelectorAll('[data-pseudo-suggestion]').forEach((button) => {
+            button.addEventListener('click', () => {
+              $('#guest-pseudo-input').value = button.dataset.pseudoSuggestion;
+              $('#guest-pseudo-input').focus();
+            });
+          });
+        }
+      }
+    });
+    const pseudoCancel = $('#guest-pseudo-cancel');
+    if (pseudoCancel) pseudoCancel.addEventListener('click', hideGuestPseudo);
+    const pseudoBtn = $('#btn-guest-pseudo');
+    if (pseudoBtn) pseudoBtn.addEventListener('click', () => showGuestPseudo(true));
     checkGuestSession();
   } else {
     for (const prov of Object.keys(PROVIDERS)) {
