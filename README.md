@@ -4,8 +4,7 @@
 la même app et le même slot Altare :
 
 - **Mode propriétaire** (`/`) : interface sombre approuvée, trois accès
-  **Cartel Standard**, **Cartel Pro** et **Cartel Max** (105 modèles
-  gratuits pendant la période de lancement, jusqu’au 1er janvier 2027),
+  **Cartel Standard**, **Cartel Pro** et **Cartel Max** (105 modèles),
   clés saisies dans le navigateur,
   conversations locales, chat latéral indépendant, streaming et export
   Markdown. Ce mode est inchangé.
@@ -60,6 +59,19 @@ et invité existants.
 Dans `/admin`, crée un invité avec son **nom** et son **nombre de messages**
 (100 par défaut). Le serveur génère un code à usage unique, affiché une
 seule fois. Seul son hash est conservé.
+
+- **Pseudo unique (v19)** : à sa première connexion, chaque invité, nommé
+  ou code commun, choisit un pseudo unique de 3 à 24 caractères (lettres,
+  chiffres, point, tiret ou underscore). L’unicité ignore la casse et les
+  accents ; si le pseudo est pris, des idées libres sont proposées. Le
+  pseudo s’affiche dans son espace, avec ses initiales, et dans le
+  dashboard pour le reconnaître facilement. Premier choix libre, puis
+  changement volontaire une fois tous les 30 jours ; l’administrateur peut
+  renommer ou réinitialiser à tout moment, l’historique reste visible.
+  Anciens invités : le nom devient pseudo s’il est unique, sinon le choix
+  est demandé à la prochaine connexion, sans perte de session, de messages
+  ni de conversations. Aucun message, image ou projet ZIP n’est possible
+  avant le choix du pseudo, et aucun message n’est consommé par ce refus.
 
 - L’invité voit ses messages restants dans la barre latérale et en haut de
   l’écran. La jauge montre la part restante et se met à jour tout de suite
@@ -150,11 +162,11 @@ plus. L’heure de dernière mise à jour est affichée.
 - générations invitées en cours ;
 - places utilisées / maximum, révoqués conservés dans l'historique ;
 - messages du jour et messages restants au total ;
-- recherche et filtres : tous, actifs, en attente, en ligne, révoqués, Pro ;
-- cartes invités animées : nom, état du code (en attente, utilisé, révoqué),
+- recherche pseudo ou nom sans accents et filtres : tous, actifs, en attente, en ligne, révoqués, Pro, pseudo à choisir ; tri par récent, pseudo, messages restants ou activité ;
+- cartes invités animées : pseudo en premier, nom de repérage, historique des pseudos, état du code (en attente, utilisé, révoqué),
   messages utilisés/restants avec jauge animée, messages du jour et au total, première et dernière activité,
   état en ligne et génération en cours ;
-- gestion complète par invité : modifier nom, messages et autorisation Pro, ajouts rapides,
+- gestion complète par invité : modifier nom, pseudo, messages et autorisation Pro, réinitialiser le pseudo, ajouts rapides,
   réinitialiser les messages utilisés, régénérer le code, déconnecter, révoquer,
   rétablir, supprimer définitivement avec confirmation.
 
@@ -214,7 +226,7 @@ navigateur.
   client désinscrit tout ancien service worker, vide Cache Storage, appelle
   l’API en `cache: 'no-store'` et recharge une fois un onglet restauré dont
   la version diffère de celle servie, sauf brouillon ou génération en cours.
-  Assets versionnés `?v=22`, meta `v18-zip`, version 2.3.0.
+  Assets versionnés `?v=23`, meta `v19-pro-pseudo`, version 2.4.0.
 - Les réponses invité sont minimisées : un invité ne voit que son nom, son
   quota, son usage et ses modèles autorisés en libellés neutres.
   `GET /api/health` ne renvoie que `ok`, `app` et `version`.
@@ -254,17 +266,25 @@ existe sans l’avoir confirmé dans ton compte.
 - Choix de l’accès dans la barre de saisie, chat principal et chat latéral
   indépendants, onglets Standard / Pro / Max dans le sélecteur de modèles.
 - **Cartel Standard** : modèle par défaut `cartel/qwen4-35b-a3b-uncensored`.
-- **Cartel Pro** : modèles automatiques, prix et capacités seulement
-  s’ils sont connus.
-  Payload Pro strict (v16.1) : seuls `model`, `messages`, `stream` et
-  `max_tokens` valide sont envoyés, propriétaire comme invité autorisé.
-  `temperature`, `reasoning_effort`, `top_p` et `stream_options` sont
-  retirés, aucun réglage d’effort n’étant documenté et certains modèles
-  les refusant en 400. Si `max_tokens` est refusé en 400 avant génération,
-  un seul réessai sans ce paramètre optionnel est fait, quota invité compté
-  une seule fois. Les images sont refusées simplement avec Cartel Pro, leur
-  format n’étant pas documenté. Le diagnostic admin affiche le dernier
-  échec Pro par code, sans clé ni contenu.
+- **Cartel Pro (v19)** : tous les modèles de la clé sont
+  repris automatiquement, sans liste codée en dur. Seuls les
+  paramètres documentés sont envoyés : `model`, `messages`, `stream`,
+  `temperature`, `max_tokens` valide et, en streaming,
+  `stream_options.include_usage`. Aucun réglage d’effort ni `top_p`
+  n’est envoyé, ils ne sont pas documentés. Les images en entrée sont
+  acceptées. Si `max_tokens` est refusé en 400 avant génération, un seul
+  réessai sans ce paramètre optionnel est fait, quota invité compté une
+  seule fois. Les réessais automatiques concernent seulement les erreurs
+  temporaires documentées. Le diagnostic admin affiche le nombre de
+  modèles ou le code d’échec, sans clé ni contenu. Migration v19 : une
+  ancienne clé Pro d’un autre format n’est pas réutilisée ; colle la
+  nouvelle clé dans Réglages. Un ancien modèle Pro absent du nouveau
+  liste n’est pas réutilisé en silence : choisis un nouveau modèle,
+  l’historique reste conservé. Pour les invités, remplace la valeur de
+  `CARTEL_PRO_API_KEY` dans Altare par la nouvelle clé, puis redéploie.
+  Une clé gratuite limitée à un modèle texte ne donne accès qu’à ce
+  modèle, dans la limite quotidienne documentée du compte ; les autres
+  modèles sont refusés simplement.
 - **Cartel Max** : 105 modèles gratuits pendant la période de lancement,
   jusqu’au 1er janvier 2027, facturation ensuite et limites gratuites non
   publiées. Modèle par défaut
@@ -307,11 +327,13 @@ existe sans l’avoir confirmé dans ton compte.
   (ratios 1:1, 3:2, 2:3, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9), s’ils
   sont présents dans le compte. Pour les invités, ajoute l’identifiant
   public voulu dans la liste des modèles Standard du dashboard.
-- **Cartel Pro** : génération documentée, modèle documenté
-  `cartel/kira-3.0-image` s’il est activé pour la clé. Seuls le modèle et
-  la description sont envoyés, la taille n’étant pas documentée. Pour les
-  invités, Pro reste réservé aux personnes autorisées individuellement ;
-  le code commun n’y a jamais accès.
+- **Cartel Pro** : génération seulement avec un modèle annoncé Image
+  dans le liste de la clé ; aucun modèle image n’est codé en dur.
+  Modèle, description, nombre et taille choisie sont envoyés selon le
+  format documenté. Une clé gratuite limitée au texte ne peut pas générer
+  d’image : le refus est simple et aucun message invité n’est consommé.
+  Pour les invités, Pro reste réservé aux personnes autorisées
+  individuellement ; le code commun n’y a jamais accès.
 - **Cartel Max** : les modèles image sont encore annoncés « coming soon »
   et aucun endpoint image n’est documenté. L’interface le dit simplement
   et aucun faux modèle Max n’est proposé. L’architecture de détection est
@@ -328,7 +350,7 @@ sélecteurs d’accès principal et latéral sont visibles comme dans
 l’interface principale ; les réglages de clés et le profil propriétaire
 restent masqués. Le serveur refuse tout modèle ou accès non autorisé.
 
-## Projets ZIP (v18)
+## Projets ZIP
 
 - Bouton **Projet ZIP** dans le chat principal et le chat latéral,
   propriétaire comme invité. Décris un projet complet, choisis un modèle
@@ -412,7 +434,7 @@ public/app.js             Logique propriétaire et invité, streaming, historiqu
 public/admin.html         Dashboard admin, CSS inline
 public/admin.js           Temps réel SSE, réglages, invités, révocations
 test/guest-admin.test.js  Tests Node avec amont mocké local
-package.json              npm start / npm test, version 2.3.0
+package.json              npm start / npm test, version 2.4.0
 data/                     Données admin locales, ignorées par Git
 ```
 
@@ -425,9 +447,8 @@ data/                     Données admin locales, ignorées par Git
 - Les prix et quotas des modèles dépendent du compte et du service utilisés ;
   les limites du dashboard protègent le nombre de générations, pas un coût
   monétaire exact par modèle.
-- Cartel Max est gratuit pendant la période de lancement, jusqu’au
-  1er janvier 2027 ; la facturation commence ensuite et les limites
-  gratuites numériques ne sont pas publiées. Certains modèles peuvent
+- Les conditions et limites de Cartel Max dépendent du compte utilisé.
+  Certains modèles peuvent
   mettre du temps à démarrer à la première demande.
 - La persistance du disque Altare et le comportement réel avec les vraies
   clés doivent être vérifiés sur l’environnement déployé ; les tests locaux

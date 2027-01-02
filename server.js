@@ -28,7 +28,7 @@ const { URL } = require('url');
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 3000);
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const NO_CACHE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate',
   Pragma: 'no-cache',
@@ -101,7 +101,7 @@ function sendJsonError(res, code, message, errCode, extra) {
    reçoit que des identifiants publics « cartel/… » et des libellés neutres.
    Liste Standard vérifiée le 2026-12-24 (repli si l'amont est indisponible
    après authentification) ; prix USD par million de tokens [entrée, sortie]. */
-const BRAND_WORDS = ['inferway', 'rev9', 'sybil'];
+const BRAND_WORDS = ['inferway', 'rev9', 'sybil', '9key'];
 const STANDARD_CATALOG = [
   ['inferway/qwen3.8-max', 'qwen', '1M', 1, 1, 2.00, 6.00],
   ['qwen/qwen4-35b-a3b', 'qwen', '262K', 1, 1, 0.15, 0.60],
@@ -135,10 +135,11 @@ const STANDARD_CATALOG = [
   id, family, ctx, vision: !!vision, reasoning: !!reasoning, priceIn, priceOut,
   free: id === 'qwen/qwen4-35b-a3b' || id === 'qwen/qwen4-35b-a3b-uncensored',
 }));
-/* Génération d'image v17, documentation officielle relue le 2026-12-28.
+/* Génération d'image, documentation officielle relue le 2027-01-02.
    Standard : endpoint images documenté, modèles et tailles ci-dessous.
-   Pro : endpoint images documenté, un modèle d'exemple documenté, tailles
-   non documentées. Max : modèles image annoncés « coming soon », pas
+   Pro : endpoint images documenté, seuls les modèles annoncés Image
+   dans le catalogue de la clé sont activés, aucun modèle codé en dur.
+   Max : modèles image annoncés « coming soon », pas
    ouverts aux requêtes et aucun endpoint image documenté ; aucune capacité
    Max n'est donc activée tant que le catalogue live et la documentation
    ne l'annoncent pas. La détection live ci-dessous reste générique. */
@@ -156,11 +157,7 @@ const STANDARD_IMAGE_CATALOG = [
 ];
 const KNOWN_IMAGE_MODELS = {
   standard: new Map(STANDARD_IMAGE_CATALOG.map((m) => [m.id, m])),
-  pro: new Map([['kira-3.0-image', {
-    id: 'kira-3.0-image', family: 'cartel pro', ctx: '', vision: false,
-    reasoning: false, priceIn: null, priceOut: null, free: false,
-    imageGeneration: true, imageSizes: [],
-  }]]),
+  pro: new Map(),
   max: new Map(),
 };
 const STANDARD_BY_UPSTREAM_ID = new Map(
@@ -407,7 +404,9 @@ function imageCapability(raw, access, upstreamId) {
   let detected = null;
   if (source.image_generation === true || source.supports_image_generation === true ||
       source.imageGeneration === true || source.generates_images === true ||
-      words.some((x) => /image[_ -]?(generation|output)|text[_ -]?to[_ -]?image|generate[_ -]?image/.test(x)) ||
+      words.some((x) => x === 'image' ||
+        /image[_ -]?(generation|output)|text[_ -]?to[_ -]?image|generate[_ -]?image/.test(x)) ||
+      typeText.split(/\s+/).includes('image') ||
       /(?:image[_ -]?(generation|output)|text[_ -]?to[_ -]?image)/.test(typeText)) {
     detected = true;
   } else if (source.image_generation === false ||
@@ -543,8 +542,8 @@ function resolvePublicModel(access, key, publicId) {
 function scrubPublicText(text, key) {
   let out = String(text == null ? '' : text);
   if (key) out = out.split(key).join('[clé masquée]');
-  out = out.replace(/https?:\/\/[^\s"')]*(?:inferway\.ai|rev9\.top|sybil\.com)[^\s"')]*/gi, 'Cartel AI');
-  out = out.replace(/\b(?:inferway|rev9|sybil)\b/gi, 'Cartel AI');
+  out = out.replace(/https?:\/\/[^\s"')]*(?:inferway\.ai|rev9\.top|sybil\.com|9key\.cc)[^\s"')]*/gi, 'Cartel AI');
+  out = out.replace(/\b(?:inferway|rev9|sybil|9key)\b/gi, 'Cartel AI');
   out = out.replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer [clé masquée]');
   out = out.replace(/\b(?:sk-[A-Za-z0-9_-]{4,}|mgw_[A-Za-z0-9_-]{4,})/g, '[clé masquée]');
   return out;
@@ -555,10 +554,12 @@ function neutralUpstreamError(status, access) {
   if (status === 402) return [402, 'Crédit insuffisant. Choisis un autre modèle.', 'upstream_payment_required'];
   if (status === 403) return [403, 'Modèle indisponible. Choisis un autre modèle.', 'upstream_forbidden'];
   if (status === 404) return [404, 'Modèle introuvable. Choisis un autre modèle.', 'upstream_not_found'];
+  if (status === 408) return [504, 'Délai dépassé côté service. Réessaie, ou choisis un modèle plus rapide.', 'upstream_timeout'];
   if (status === 413) return [413, 'Requête trop volumineuse. Raccourcis la conversation ou l’image puis réessaie.', 'upstream_too_large'];
   if (status === 429) return [429, access === 'max'
     ? 'Limite gratuite ou surcharge temporaire atteinte sur Cartel Max. Attends un peu puis réessaie, ou change de modèle.'
     : 'Limite atteinte pour le moment. Attends un peu puis réessaie, ou change de modèle.', 'upstream_rate_limited'];
+  if (status === 500) return [502, 'Service temporairement indisponible. Réessaie dans un moment ou change de modèle.', 'upstream_unavailable'];
   if (status === 503) return [503, 'Service temporairement indisponible. Réessaie dans un moment ou change de modèle.', 'upstream_unavailable'];
   if (status === 502) return [502, 'Service temporairement indisponible. Réessaie dans un moment ou change de modèle.', 'upstream_unavailable'];
   if (status === 504) return [504, 'Délai dépassé côté service. Réessaie, ou choisis un modèle plus rapide.', 'upstream_timeout'];
@@ -818,17 +819,13 @@ function sanitizeOwnerPayload(payload, upstreamModel, access) {
     messages,
     stream: payload.stream !== false,
   };
-  // Cartel Pro v16.1 : documentation relue le 2026-12-28. Seuls model,
-  // messages, stream et max_tokens sont envoyés. temperature,
-  // reasoning_effort, top_p et stream_options sont retirés : certains
-  // modèles Pro les refusent en 400 et aucun réglage d'effort n'est
-  // documenté. L'usage final est ajouté automatiquement en streaming.
-  // Standard et Max conservent leurs paramètres existants.
-  if (access !== 'pro' && clean.stream) {
+  // Cartel Pro v19 : documentation relue le 2027-01-02. model, messages,
+  // stream, temperature, max_tokens et stream_options.include_usage sont
+  // documentés. top_p et reasoning_effort ne le sont pas : jamais envoyés.
+  if (clean.stream) {
     clean.stream_options = { include_usage: true };
   }
-  if (access !== 'pro' &&
-      typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
+  if (typeof payload.temperature === 'number' && Number.isFinite(payload.temperature)) {
     clean.temperature = Math.min(2, Math.max(0, payload.temperature));
   }
   if (Number.isInteger(payload.max_tokens) && payload.max_tokens > 0) {
@@ -1022,13 +1019,8 @@ async function handleProxy(req, res, kind) {
   if (!cleanPayload) {
     return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
   }
-  if (access === 'pro' && messagesHaveImage(cleanPayload.messages)) {
-    return sendJsonError(res, 400,
-      'Les images ne sont pas prises en charge avec Cartel Pro. Envoie le texte seul ou choisis un autre accès.',
-      'pro_images_unsupported');
-  }
   let upstreamReq = null;
-  const sendOwnerAttempt = (attemptPayload, strippedRetryDone) => {
+  const sendOwnerAttempt = (attemptPayload, strippedRetryDone, transientRetryDone) => {
     upstreamReq = requestUpstreamWithKey(access, 'chat', key, attemptPayload,
       (upstreamRes) => {
         const status = upstreamRes.statusCode || 502;
@@ -1044,7 +1036,17 @@ async function handleProxy(req, res, kind) {
                 !res.destroyed) {
               const stripped = Object.assign({}, attemptPayload);
               delete stripped.max_tokens;
-              sendOwnerAttempt(stripped, true);
+              sendOwnerAttempt(stripped, true, transientRetryDone);
+              return;
+            }
+            // Retry unique documenté avant génération : erreurs
+            // temporaires seulement, Retry-After court honoré.
+            const retrySeconds = Number(retryAfterHeader(retryAfter) || 0);
+            if (access === 'pro' && !transientRetryDone &&
+                [429, 500, 502, 503, 504].includes(status) &&
+                retrySeconds <= 2 && !res.destroyed) {
+              setTimeout(() => sendOwnerAttempt(attemptPayload,
+                strippedRetryDone, true), retrySeconds ? retrySeconds * 1000 : 300);
               return;
             }
             if (access === 'pro') noteProFailure(status, 'owner');
@@ -1066,7 +1068,7 @@ async function handleProxy(req, res, kind) {
       sendNeutralUpstreamError(res, status, null, access);
     });
   };
-  sendOwnerAttempt(cleanPayload, false);
+  sendOwnerAttempt(cleanPayload, false, false);
   req.on('aborted', () => { if (upstreamReq) upstreamReq.destroy(); });
   res.on('close', () => {
     if (!res.writableEnded && upstreamReq) upstreamReq.destroy();
@@ -1117,9 +1119,9 @@ const DEFAULT_MESSAGE_QUOTA = 100;
 const LEGACY_TOKENS_PER_MESSAGE = 1000;
 let activeGenerations = 0;
 const activeGuestGenerations = new Set(); // une génération à la fois par invité
-// Limite documentée Pro : 120 requêtes/min pour la clé, partagée entre
-// tous les invités. Plafonds prudents côté serveur : 20/min par personne,
-// 100/min pour l'ensemble des invités Pro.
+// Limites numériques Pro non publiées et clé gratuite plafonnée par jour :
+// plafonds prudents côté serveur, 20/min par personne et 100/min pour
+// l'ensemble des invités Pro, pour protéger le quota partagé.
 const proGuestRate = new Map(); // guestId -> timestamps
 let proGlobalRate = [];
 function proRateRetryAfter(guestId) {
@@ -1285,9 +1287,13 @@ function timingSafeTextEqual(a, b) {
   const hb = crypto.createHash('sha256').update(String(b)).digest();
   return crypto.timingSafeEqual(ha, hb);
 }
+const RESERVED_PSEUDOS = new Set([
+  'admin', 'administrateur', 'cartel', 'cartelai', 'dark', 'invite',
+  'invité', 'system', 'systeme', 'système', 'moderateur', 'modérateur',
+]);
 function loadState() {
   const fresh = () => ({
-    version: 6,
+    version: 7,
     settings: clone(DEFAULT_SETTINGS),
     guestCodeHash: null,
     guests: [],
@@ -1353,6 +1359,17 @@ function loadState() {
             id: g.id,
             kind: named ? 'named' : 'shared',
             name: named ? String(g.name || 'Invité').slice(0, 60) : null,
+            pseudo: typeof g.pseudo === 'string' && g.pseudo.trim()
+              ? g.pseudo.trim().slice(0, 24) : null,
+            pseudoHistory: Array.isArray(g.pseudoHistory)
+              ? g.pseudoHistory.filter((h) => h && typeof h === 'object' &&
+                  typeof h.pseudo === 'string').slice(-20).map((h) => ({
+                  pseudo: h.pseudo.slice(0, 24),
+                  at: Number.isFinite(h.at) ? h.at : null,
+                  by: ['guest', 'admin', 'migration'].includes(h.by) ? h.by : 'guest',
+                })) : [],
+            pseudoChangedAt: Number.isFinite(g.pseudoChangedAt)
+              ? g.pseudoChangedAt : null,
             // v16 : Pro par personne, défaut non autorisé. Le code commun
             // n'a jamais Pro, même si d'anciennes données disent le contraire.
             proAllowed: named && g.proAllowed === true,
@@ -1391,6 +1408,7 @@ function loadState() {
           };
         });
       }
+      migrateGuestPseudos(state.guests);
       if (parsed.usage && typeof parsed.usage === 'object') {
         state.usage = { date: String(parsed.usage.date || todayKey()),
           count: Math.max(0, Number(parsed.usage.count) || 0),
@@ -1412,7 +1430,7 @@ function saveState() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DATA_FILE + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
   const body = JSON.stringify({
-    version: 6,
+    version: 7,
     settings: state.settings,
     guestCodeHash: state.guestCodeHash,
     guests: state.guests,
@@ -1505,6 +1523,83 @@ function validateGuestName(value) {
     throw new Error('Le nom de l’invité doit contenir entre 1 et 60 caractères.');
   }
   return name;
+}
+function normalizePseudoKey(value) {
+  return String(value || '').trim().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+function validatePseudo(value) {
+  const pseudo = typeof value === 'string'
+    ? value.trim().replace(/\s+/g, '-') : '';
+  if (pseudo.length < 3 || pseudo.length > 24 ||
+      !/^[\p{L}\p{N}][\p{L}\p{N}._-]{2,23}$/u.test(pseudo) ||
+      containsBrand(pseudo) || RESERVED_PSEUDOS.has(normalizePseudoKey(pseudo))) {
+    throw new Error('Choisis un pseudo de 3 à 24 caractères : lettres, chiffres, point, tiret ou underscore.');
+  }
+  return pseudo;
+}
+function pseudoTaken(pseudo, exceptGuestId) {
+  const key = normalizePseudoKey(pseudo);
+  return state.guests.some((guest) => guest.id !== exceptGuestId &&
+    guest.pseudo && normalizePseudoKey(guest.pseudo) === key);
+}
+function pseudoSuggestions(pseudo) {
+  const base = String(pseudo || 'invite').replace(/[._-]+$/g, '').slice(0, 20) || 'invite';
+  const out = [];
+  for (let n = 2; out.length < 3 && n < 100; n += 1) {
+    const candidate = base + n;
+    try {
+      const valid = validatePseudo(candidate);
+      if (!pseudoTaken(valid, null)) out.push(valid);
+    } catch { /* suggestion suivante */ }
+  }
+  return out;
+}
+function setGuestPseudo(guest, pseudo, by) {
+  const previous = guest.pseudo || null;
+  guest.pseudo = pseudo;
+  guest.pseudoChangedAt = by === 'migration' ? null : Date.now();
+  if (!Array.isArray(guest.pseudoHistory)) guest.pseudoHistory = [];
+  if (previous !== pseudo) {
+    guest.pseudoHistory.push({ pseudo, at: Date.now(), by });
+    guest.pseudoHistory = guest.pseudoHistory.slice(-20);
+  }
+}
+function migrateGuestPseudos(guests) {
+  const taken = new Set();
+  const ordered = [...guests].sort((a, b) => a.createdAt - b.createdAt);
+  // D'abord les pseudos déjà choisis, uniques casse/accents ignorés.
+  for (const guest of ordered) {
+    if (!guest.pseudo) continue;
+    try {
+      const pseudo = validatePseudo(guest.pseudo);
+      const key = normalizePseudoKey(pseudo);
+      if (taken.has(key)) { guest.pseudo = null; continue; }
+      guest.pseudo = pseudo;
+      taken.add(key);
+    } catch { guest.pseudo = null; }
+  }
+  // Anciens invités nommés : le nom devient pseudo s'il est unique.
+  // Doublon ou nom inutilisable : choix demandé à la prochaine connexion,
+  // session, quota et conversations inchangés.
+  for (const guest of ordered) {
+    if (guest.pseudo || guest.kind !== 'named' || !guest.name) continue;
+    try {
+      const pseudo = validatePseudo(guest.name);
+      const key = normalizePseudoKey(pseudo);
+      if (taken.has(key)) continue;
+      guest.pseudo = pseudo;
+      guest.pseudoChangedAt = null;
+      if (!Array.isArray(guest.pseudoHistory)) guest.pseudoHistory = [];
+      if (!guest.pseudoHistory.length) {
+        guest.pseudoHistory.push({ pseudo, at: Date.now(), by: 'migration' });
+      }
+      taken.add(key);
+    } catch { /* choix à la prochaine connexion */ }
+  }
+}
+function guestNeedsPseudo(guest) {
+  return Boolean(guest && !guest.pseudo);
 }
 function validateMessageQuota(value, legacyTokenQuota) {
   if (value == null && legacyTokenQuota != null) {
@@ -1646,7 +1741,7 @@ function configBooleans() {
     standardKeyPresent: Boolean(ENV.standardKey),
     proKeyPresent: Boolean(ENV.proKey),
     proKeyFormat: !ENV.proKey ? 'absent'
-      : (/^mgw_[A-Za-z0-9_-]{8,}$/.test(ENV.proKey) ? 'expected' : 'unexpected'),
+      : (/^sk-[A-Za-z0-9_-]{8,}$/.test(ENV.proKey) ? 'expected' : 'unexpected'),
     maxKeyPresent: Boolean(ENV.maxKey),
     dataReady: !state.dataError,
   };
@@ -1659,6 +1754,10 @@ function guestSelfSummary(guest) {
   return {
     kind: named ? 'named' : 'shared',
     name: named ? guest.name : null,
+    pseudo: guest.pseudo || null,
+    needsPseudo: guestNeedsPseudo(guest),
+    pseudoCanChangeAt: guest.pseudo && guest.pseudoChangedAt
+      ? guest.pseudoChangedAt + 30 * 24 * 60 * 60 * 1000 : null,
     proAllowed: named && guest.proAllowed === true,
     messageQuota: guestMessageQuota(guest),
     messagesUsed: guestMessagesUsed(guest),
@@ -1776,7 +1875,7 @@ function accessDiagnostics() {
         visible = true;
         message = label + ' : clique « Tester Cartel Pro ».';
       }
-      if (ENV.proKey && !/^mgw_[A-Za-z0-9_-]{8,}$/.test(ENV.proKey)) {
+      if (ENV.proKey && !/^sk-[A-Za-z0-9_-]{8,}$/.test(ENV.proKey)) {
         message += ' Format de clé inattendu.';
       }
       if (lastProFailure) {
@@ -1889,6 +1988,10 @@ function guestSummary(guest) {
     shortId: guest.id.slice(0, 8),
     kind: guest.kind || 'shared',
     name: guest.kind === 'named' ? guest.name : null,
+    pseudo: guest.pseudo || null,
+    needsPseudo: guestNeedsPseudo(guest),
+    pseudoHistory: Array.isArray(guest.pseudoHistory) ? guest.pseudoHistory : [],
+    pseudoChangedAt: guest.pseudoChangedAt || null,
     proAllowed: guest.kind === 'named' && guest.proAllowed === true,
     codeStatus: guest.codeStatus || null,
     codeCreatedAt: guest.codeCreatedAt || null,
@@ -1916,7 +2019,7 @@ function statsPayload() {
     : (g.kind === 'named' && g.codeStatus === 'pending' ? 1 : 0);
   const guests = state.guests.map(guestSummary).sort((a, b) =>
     statusRank(a) - statusRank(b) ||
-    String(a.name || a.shortId).localeCompare(String(b.name || b.shortId), 'fr') ||
+    String(a.pseudo || a.name || a.shortId).localeCompare(String(b.pseudo || b.name || b.shortId), 'fr') ||
     a.createdAt - b.createdAt);
   return {
     now: Date.now(),
@@ -2031,7 +2134,7 @@ function upstreamUrl(access, kind) {
     const basePath = testBase.pathname.replace(/\/+$/, '');
     return new URL(testBase.origin + basePath + suffix);
   }
-  if (access === 'pro') return new URL('https://api.rev9.top/v1' + suffix);
+  if (access === 'pro') return new URL('https://api.9key.cc/v1' + suffix);
   if (access === 'max') return new URL('https://api.hub.sybil.com/v1' + suffix);
   return new URL('https://api.inferway.ai/v1' + suffix);
 }
@@ -2057,7 +2160,7 @@ function requestUpstreamWithKey(access, kind, key, payload, callback, extraHeade
     // Aucune redirection n'est suivie : une réponse 3xx amont est traitée
     // comme une erreur neutre, sans relais vers une autre destination.
   }, callback);
-  upstreamReq.setTimeout(kind === 'models' ? 30000 : (kind === 'image' ? 310000 : 180000), () => {
+  upstreamReq.setTimeout(kind === 'models' ? 30000 : (kind === 'image' || (payload && payload.stream) ? 310000 : 190000), () => {
     upstreamReq.destroy(new Error('upstream-timeout'));
   });
   if (body) upstreamReq.write(body);
@@ -2140,9 +2243,6 @@ function knownImageUpstreamId(access, publicId) {
     const upstreamId = STANDARD_BY_PUBLIC_ID.get(publicId);
     return upstreamId && KNOWN_IMAGE_MODELS.standard.has(upstreamId)
       ? upstreamId : null;
-  }
-  if (access === 'pro' && publicModelId('kira-3.0-image') === publicId) {
-    return 'kira-3.0-image';
   }
   return null;
 }
@@ -2240,11 +2340,6 @@ function validateImageRequest(access, body, summary) {
   }
   let size = typeof body.size === 'string' && body.size.trim()
     ? body.size.trim() : null;
-  if (size && access === 'pro') {
-    throw imageError(400,
-      'La taille n’est pas réglable avec ce modèle. Laisse la taille automatique.',
-      'image_size_unsupported');
-  }
   if (size && summary && Array.isArray(summary.imageSizes) &&
       summary.imageSizes.length && !summary.imageSizes.includes(size)) {
     throw imageError(400,
@@ -2385,10 +2480,10 @@ function callImageUpstreamOnce(access, key, upstreamId, prompt, size, publicId,
   return new Promise((resolve, reject) => {
     const needsUrl = access === 'standard' &&
       /nano-banana-3-(?:4k|8k)$/.test(upstreamId);
-    // Pro : seuls model et prompt sont documentés, aucun autre paramètre.
+    // Pro v19 : model, prompt, size et n sont documentés.
     // Standard : n, size et response_format sont documentés.
     const payload = access === 'pro'
-      ? { model: upstreamId, prompt }
+      ? { model: upstreamId, prompt, n: 1, ...(size ? { size } : {}) }
       : { model: upstreamId, prompt, n: 1,
           response_format: needsUrl ? 'url' : 'b64_json',
           ...(size ? { size } : {}) };
@@ -2446,7 +2541,7 @@ async function callImageUpstream(access, key, upstreamId, prompt, size, publicId
       publicId, idempotencyKey);
   } catch (err) {
     const retryAfter = Number(retryAfterHeader(err && err.retryAfter));
-    if (err && [429, 502, 503, 504].includes(err.status) &&
+    if (err && [429, 500, 502, 503, 504].includes(err.status) &&
         err.code !== 'image_response_invalid' &&
         (!retryAfter || retryAfter <= 2)) {
       await new Promise((resolve) => setTimeout(resolve,
@@ -2810,7 +2905,7 @@ function callProjectChatOnce(access, key, upstreamModel, messages, maxTokens) {
       stream: false,
       max_tokens: maxTokens,
     };
-    if (access !== 'pro') payload.temperature = 0.2;
+    payload.temperature = 0.2;
     const req = requestUpstreamWithKey(access, 'chat', key, payload,
       (upstreamRes) => {
         const chunks = [];
@@ -2880,7 +2975,7 @@ async function generateProject(access, key, upstreamModel, publicId, request) {
     if (access === 'pro' && err && err.status === 400) {
       const retryMessages = messages;
       text = await new Promise((resolve, reject) => {
-        const payload = { model: upstreamModel, messages: retryMessages, stream: false };
+        const payload = { model: upstreamModel, messages: retryMessages, stream: false, temperature: 0.2 };
         const req = requestUpstreamWithKey(access, 'chat', key, payload, (upstreamRes) => {
           const chunks = [];
           upstreamRes.on('data', (chunk) => chunks.push(chunk));
@@ -2971,6 +3066,12 @@ function requireGuest(req, res) {
     return null;
   }
   return guest;
+}
+function requireGuestPseudo(guest, res) {
+  if (!guestNeedsPseudo(guest)) return true;
+  sendJsonError(res, 409, 'Choisis d’abord ton pseudo pour continuer.',
+    'guest_pseudo_required');
+  return false;
 }
 function requireAdmin(req, res) {
   if (!ADMIN_CONFIGURED || state.dataError) {
@@ -3152,6 +3253,9 @@ async function handleGuest(req, res, pathname) {
         id: crypto.randomBytes(6).toString('hex'),
         kind: 'shared',
         name: null,
+        pseudo: null,
+        pseudoHistory: [],
+        pseudoChangedAt: null,
         proAllowed: false,
         messageQuota: DEFAULT_MESSAGE_QUOTA,
         messagesUsed: 0,
@@ -3190,6 +3294,62 @@ async function handleGuest(req, res, pathname) {
     notifyAdmin();
     return sendJson(res, 200, guestSessionPayload(guest),
       setCookie ? { 'Set-Cookie': setCookie } : {});
+  }
+
+
+  if (pathname === '/api/guest/pseudo') {
+    if (req.method !== 'POST') {
+      req.resume();
+      return sendJsonError(res, 405, 'Méthode non autorisée.', 'method_not_allowed', { Allow: 'POST' });
+    }
+    if (!sameOrigin(req)) {
+      req.resume();
+      return sendJsonError(res, 403, 'Origine refusée.', 'origin_refused');
+    }
+    const guest = requireGuest(req, res);
+    if (!guest) { req.resume(); return; }
+    const body = await readJson(req, res, 16 * 1024);
+    if (!body) return;
+    let pseudo;
+    try { pseudo = validatePseudo(body.pseudo); } catch (err) {
+      return sendJsonError(res, 400, err.message, 'invalid_pseudo');
+    }
+    if (guest.pseudo && normalizePseudoKey(guest.pseudo) === normalizePseudoKey(pseudo)) {
+      return sendJson(res, 200, guestSessionPayload(guest));
+    }
+    // Anti-abus : premier choix libre, changement volontaire une fois
+    // tous les 30 jours. L'admin peut renommer ou réinitialiser à tout moment.
+    if (guest.pseudo && guest.pseudoChangedAt &&
+        Date.now() - guest.pseudoChangedAt < 30 * 24 * 60 * 60 * 1000) {
+      return sendJsonError(res, 429,
+        'Tu pourras changer de pseudo dans 30 jours. Demande à l’administrateur si besoin.',
+        'guest_pseudo_cooldown');
+    }
+    if (pseudoTaken(pseudo, guest.id)) {
+      return sendJson(res, 409, {
+        error: { message: 'Ce pseudo est déjà pris. Choisis-en un autre.',
+          code: 'guest_pseudo_taken' },
+        suggestions: pseudoSuggestions(pseudo),
+      });
+    }
+    const previous = {
+      pseudo: guest.pseudo,
+      pseudoChangedAt: guest.pseudoChangedAt,
+      pseudoHistory: clone(guest.pseudoHistory || []),
+    };
+    setGuestPseudo(guest, pseudo, 'guest');
+    guest.lastSeenAt = Date.now();
+    try {
+      saveState();
+      if (!verifyPersistedGuest(guest.id, { pseudo })) throw new Error('persist-verify');
+    } catch {
+      Object.assign(guest, previous);
+      try { saveState(); } catch { /* ancien pseudo conservé en mémoire */ }
+      return sendJsonError(res, 500, 'Impossible d’enregistrer ton pseudo.', 'server_error');
+    }
+    notifyAdmin();
+    notifyGuest(guest, 'guest');
+    return sendJson(res, 200, guestSessionPayload(guest));
   }
 
   if (pathname === '/api/guest/logout') {
@@ -3361,6 +3521,7 @@ async function handleGuest(req, res, pathname) {
       req.resume();
       return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
     }
+    if (!requireGuestPseudo(guest, res)) { req.resume(); return; }
     const body = await readJson(req, res, 64 * 1024);
     if (!body) return;
     const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
@@ -3471,6 +3632,7 @@ async function handleGuest(req, res, pathname) {
       req.resume();
       return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
     }
+    if (!requireGuestPseudo(guest, res)) { req.resume(); return; }
     const body = await readJson(req, res, 6 * 1024 * 1024);
     if (!body) return;
     const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
@@ -3617,6 +3779,7 @@ async function handleGuest(req, res, pathname) {
       req.resume();
       return sendJsonError(res, 403, 'L’accès invité est temporairement coupé.', 'guest_disabled');
     }
+    if (!requireGuestPseudo(guest, res)) { req.resume(); return; }
     const body = await readJson(req, res, PROXY_MAX_BODY);
     if (!body) return;
     const access = ['standard', 'pro', 'max'].includes(body.access) ? body.access
@@ -3677,11 +3840,6 @@ async function handleGuest(req, res, pathname) {
     if (!messages) {
       return sendJsonError(res, 400, 'Messages invalides ou trop volumineux.', 'bad_request');
     }
-    if (access === 'pro' && messagesHaveImage(messages)) {
-      return sendJsonError(res, 400,
-        'Les images ne sont pas prises en charge avec Cartel Pro. Envoie le texte seul ou choisis un autre accès.',
-        'pro_images_unsupported');
-    }
     refreshState();
     if (guestMessagesRemaining(guest) <= 0) {
       return sendJsonError(res, 429,
@@ -3717,21 +3875,20 @@ async function handleGuest(req, res, pathname) {
       }
     }
     const requestedTokens = Number(body.max_tokens);
-    // Pro v16.1 : model, messages, stream, max_tokens uniquement.
-    // Standard/Max conservent stream_options, temperature et effort.
+    // Pro v19 : temperature et stream_options.include_usage documentés ;
+    // top_p et reasoning_effort non documentés, jamais envoyés.
     const payload = {
       model: guestUpstreamModel,
       messages,
       stream: body.stream !== false,
-      ...(access !== 'pro' && body.stream !== false
+      ...(body.stream !== false
         ? { stream_options: { include_usage: true } } : {}),
       max_tokens: Math.max(1, Math.min(
         Number.isInteger(requestedTokens) && requestedTokens > 0
           ? requestedTokens : state.settings.maxOutputTokens,
         state.settings.maxOutputTokens)),
     };
-    if (access !== 'pro' &&
-        typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
+    if (typeof body.temperature === 'number' && Number.isFinite(body.temperature)) {
       payload.temperature = Math.min(2, Math.max(0, body.temperature));
     }
     if (access !== 'pro' &&
@@ -3837,7 +3994,7 @@ async function handleGuest(req, res, pathname) {
       notifyGuest(guest, 'guest');
     };
 
-    // Retry unique documenté : 429/502/503/504 seulement, jamais
+    // Retry unique documenté : 429/500/502/503/504 seulement, jamais
     // 400/401/403/404/413, avant toute réponse envoyée, quota réservé
     // une seule fois et remboursé seulement en échec final.
     let upstreamReq = null;
@@ -3859,7 +4016,7 @@ async function handleGuest(req, res, pathname) {
             startAttempt();
             return;
           }
-          if (attempt === 1 && [429, 502, 503, 504].includes(status) &&
+          if (attempt === 1 && [429, 500, 502, 503, 504].includes(status) &&
               (!retryAfter || Number(retryAfter) <= 2) && !res.destroyed) {
             setTimeout(startAttempt, retryAfter ? Number(retryAfter) * 1000 : 300);
             return;
@@ -4047,7 +4204,7 @@ async function handleAdmin(req, res, pathname) {
     '/api/admin/pro-test',
   ];
   const guestActionMatch =
-    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|regenerate-code|quota|reset-messages|reset-tokens|disconnect|pro-access)$/.exec(pathname);
+    /^\/api\/admin\/guests\/([A-Za-z0-9_-]{1,64})\/(revoke|restore|delete|rename|pseudo|reset-pseudo|regenerate-code|quota|reset-messages|reset-tokens|disconnect|pro-access)$/.exec(pathname);
   if (!mutationPaths.includes(pathname) && !guestActionMatch) {
     req.resume();
     return sendJsonError(res, 404, 'Introuvable.', 'not_found');
@@ -4172,6 +4329,9 @@ async function handleAdmin(req, res, pathname) {
       id: guestId,
       kind: 'named',
       name,
+      pseudo: null,
+      pseudoHistory: [],
+      pseudoChangedAt: null,
       proAllowed,
       messageQuota,
       messagesUsed: 0,
@@ -4255,6 +4415,56 @@ async function handleAdmin(req, res, pathname) {
       }
       if (guest.proAllowed && state.settings.allowedAccess.pro && ENV.proKey) {
         await refreshProCatalog(true);
+      }
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
+      return sendJson(res, 200, statsPayload());
+    }
+    if (action === 'pseudo') {
+      const body = await readJson(req, res, 16 * 1024);
+      if (!body) return;
+      let pseudo;
+      try { pseudo = validatePseudo(body.pseudo); } catch (err) {
+        return sendJsonError(res, 400, err.message, 'invalid_pseudo');
+      }
+      if (pseudoTaken(pseudo, guest.id)) {
+        return sendJson(res, 409, {
+          error: { message: 'Ce pseudo est déjà pris. Choisis-en un autre.',
+            code: 'guest_pseudo_taken' },
+          suggestions: pseudoSuggestions(pseudo),
+        });
+      }
+      const previous = {
+        pseudo: guest.pseudo,
+        pseudoChangedAt: guest.pseudoChangedAt,
+        pseudoHistory: clone(guest.pseudoHistory || []),
+      };
+      setGuestPseudo(guest, pseudo, 'admin');
+      try {
+        saveState();
+        if (!verifyPersistedGuest(guest.id, { pseudo })) throw new Error('persist-verify');
+      } catch {
+        Object.assign(guest, previous);
+        try { saveState(); } catch { /* ancien pseudo conservé en mémoire */ }
+        return sendJsonError(res, 500, 'Impossible d’enregistrer le pseudo.', 'server_error');
+      }
+      notifyAdmin();
+      notifyGuest(guest, 'guest');
+      return sendJson(res, 200, statsPayload());
+    }
+    if (action === 'reset-pseudo') {
+      const body = await readJson(req, res, 16 * 1024);
+      if (!body) return;
+      const previous = {
+        pseudo: guest.pseudo,
+        pseudoChangedAt: guest.pseudoChangedAt,
+        pseudoHistory: clone(guest.pseudoHistory || []),
+      };
+      guest.pseudo = null;
+      guest.pseudoChangedAt = null;
+      try { saveState(); } catch {
+        Object.assign(guest, previous);
+        return sendJsonError(res, 500, 'Impossible de réinitialiser le pseudo.', 'server_error');
       }
       notifyAdmin();
       notifyGuest(guest, 'guest');
