@@ -1,0 +1,53 @@
+name: Cartel AI v20
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Replace tree with v20 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f cartel-ai-v20.zip
+          rm -rf /tmp/v20
+          mkdir -p /tmp/v20
+          unzip -q cartel-ai-v20.zip -d /tmp/v20
+          SRC=/tmp/v20
+          if [ ! -f "$SRC/package.json" ]; then
+            FOUND=$(find /tmp/v20 -maxdepth 2 -name package.json -print | sort | head -n 1)
+            test -n "$FOUND"
+            SRC=$(dirname "$FOUND")
+          fi
+          echo "Source directory: $SRC"
+          find "$SRC" -type f | sort
+          COUNT=$(find "$SRC" -type f | wc -l)
+          echo "Source file count: $COUNT"
+          test "$COUNT" -eq 96
+          grep -Eq '"version"[[:space:]]*:[[:space:]]*"3.0.0"' "$SRC/package.json"
+          if find "$SRC" -type f -name .env | grep -q .; then echo "Refusing: .env present"; exit 1; fi
+          test -f "$SRC/server.js"
+          test -f "$SRC/README.md"
+          test -f "$SRC/.gitignore"
+          test -d "$SRC/src"
+          test -d "$SRC/public"
+          test -d "$SRC/test"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -rf --quiet .
+          cp -a "$SRC"/. .
+          rm -f cartel-ai-v20.zip
+          rm -rf .github
+          git add -A
+          STAGED=$(git ls-files --cached | wc -l)
+          echo "Final tracked file count: $STAGED"
+          git ls-files --cached
+          test "$STAGED" -eq 96
+          git status --short
+          git commit -m "Cartel AI v20"
+          git push origin HEAD:main
