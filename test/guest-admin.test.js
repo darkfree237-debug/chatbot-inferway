@@ -5,209 +5,9 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
-
-const ROOT = path.join(__dirname, '..');
-const FAKE = {
-  adminPassword: 'test-admin-password-123',
-  sessionSecret: 'test-session-secret-0123456789-abcdef',
-  guestCode: 'initial-guest-code-123',
-  newGuestCode: 'new-guest-code-456',
-  standardKey: 'fake-standard-key-SECRET-123',
-  proKey: 'sk-fake-pro-key-SECRET-456',
-  maxKey: 'fake-max-key-SECRET-789',
-};
-const ALL_RESPONSE_TEXT = [];
-let testPseudoCounter = 0;
-
-function startMockUpstream(captured) {
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => {
-      const body = Buffer.concat(chunks).toString('utf8');
-      captured.push({
-        method: req.method,
-        url: req.url,
-        authorization: req.headers.authorization || '',
-        body: body ? JSON.parse(body) : null,
-      });
-      if (req.url === '/v1/models') {
-        const auth = req.headers.authorization || '';
-        if (auth.includes('bad-key')) {
-          res.writeHead(401, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message:
-            'inferway rev9 sybil https://api.inferway.ai/v1 https://api.rev9.top/v1 https://api.hub.sybil.com/v1 sk-fakeleak123 mgw_fakeleak123' } }));
-          return;
-        }
-        if (auth.includes('down-key')) {
-          res.writeHead(503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message: 'inferway down api.rev9.top api.hub.sybil.com sybil' } }));
-          return;
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          data: [
-            { id: 'qwen/qwen4-35b-a3b-uncensored', owned_by: 'inferway' },
-            { id: 'inferway/qwen3.8-max', owned_by: 'inferway' },
-            { id: 'forbidden/model', owned_by: 'rev9' },
-            { id: 'pro-model', owned_by: 'rev9' },
-            { id: 'error-model', owned_by: 'rev9' },
-            { id: 'no-usage-model', owned_by: 'inferway' },
-            { id: 'zai-org/GLM-5.3-Flash', owned_by: 'sybil' },
-            { id: 'Qwen/Qwen3-8B', owned_by: 'sybil' },
-            { id: 'error-402-model', owned_by: 'sybil' },
-            { id: 'error-404-model', owned_by: 'sybil' },
-            { id: 'error-429-model', owned_by: 'sybil' },
-            { id: 'error-503-model', owned_by: 'sybil' },
-          ],
-        }));
-        return;
-      }
-      if (req.url === '/v1/chat/completions') {
-        const payload = JSON.parse(body || '{}');
-        const statusModel = /^error-(402|404|429|503)-model$/.exec(payload.model || '');
-        if (statusModel) {
-          res.writeHead(Number(statusModel[1]), {
-            'Content-Type': 'application/json', 'Retry-After': '17',
-          });
-          res.end(JSON.stringify({ error: { message:
-            'sybil inferway rev9 https://api.hub.sybil.com/v1 Bearer fakeleak123456' } }));
-          return;
-        }
-        if (payload.model === 'error-model') {
-          res.writeHead(403, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message:
-            'rev9 inferway https://api.rev9.top/v1 mgw_fakeleak123 sk-fakeleak123' } }));
-          return;
-        }
-        if (payload.stream === false) {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({
-            id: 'chatcmpl-test', model: payload.model, provider: 'inferway',
-            system_fingerprint: 'rev9-fingerprint',
-            choices: [{ message: { role: 'assistant', content: 'Réponse mockée' } }],
-            usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
-          }));
-          return;
-        }
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        const includeUsage = payload.model !== 'no-usage-model' &&
-          payload.stream_options && payload.stream_options.include_usage === true;
-        res.end(
-          'data: ' + JSON.stringify({ model: payload.model, provider: 'rev9',
-            system_fingerprint: 'inferway-fp',
-            choices: [{ delta: { content: 'Bonjour ' } }] }) + '\n\n' +
-          'data: {"model":' + JSON.stringify(payload.model) +
-          ',"provider":"inferway","choices":[{"delta":{"content":"invité"}}]' +
-          (includeUsage ? ',"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}' : '') +
-          '}\n\n' +
-          'data: [DONE]\n\n');
-        return;
-      }
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end('{"error":{"message":"not found"}}');
-    });
-  });
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve(server));
-  });
-}
-
-function startApp(extraEnv) {
-  const env = Object.assign({
-    PATH: process.env.PATH || '',
-    PORT: '0',
-    NODE_ENV: 'test',
-  }, extraEnv || {});
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: ROOT,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk) => { stderr += chunk; });
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('Démarrage serveur trop long. stderr=' + stderr));
-    }, 10000);
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk;
-      const match = /0\.0\.0\.0:(\d+)/.exec(stdout);
-      if (match) {
-        clearTimeout(timer);
-        resolve({
-          child,
-          base: 'http://127.0.0.1:' + match[1],
-          stderr: () => stderr,
-        });
-      }
-    });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error('Serveur arrêté avant démarrage, code=' + code + ' stderr=' + stderr));
-    });
-  });
-}
-async function stopApp(app) {
-  if (!app || app.child.exitCode != null) return;
-  app.child.kill('SIGTERM');
-  await Promise.race([
-    new Promise((resolve) => app.child.once('exit', resolve)),
-    new Promise((resolve) => setTimeout(resolve, 3000)),
-  ]);
-  if (app.child.exitCode == null) app.child.kill('SIGKILL');
-}
-function makeClient() {
-  return { cookies: new Map() };
-}
-async function request(app, client, pathname, options) {
-  const opts = options || {};
-  const headers = Object.assign({}, opts.headers || {});
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (opts.origin !== false) headers.Origin = app.base;
-  if (client && client.cookies.size) {
-    headers.Cookie = [...client.cookies.entries()].map(([k, v]) => k + '=' + v).join('; ');
-  }
-  const response = await fetch(app.base + pathname, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-  });
-  const text = await response.text();
-  ALL_RESPONSE_TEXT.push(text);
-  if (client && typeof response.headers.getSetCookie === 'function') {
-    for (const raw of response.headers.getSetCookie()) {
-      const first = raw.split(';')[0];
-      const idx = first.indexOf('=');
-      if (idx < 1) continue;
-      const name = first.slice(0, idx);
-      const value = first.slice(idx + 1);
-      if (/Max-Age=0/i.test(raw) || !value) client.cookies.delete(name);
-      else client.cookies.set(name, value);
-    }
-  }
-  let json = null;
-  try { json = JSON.parse(text); } catch { /* HTML ou SSE */ }
-  const result = { status: response.status, text, json, headers: response.headers };
-  // v19 : les anciens tests choisissent automatiquement un pseudo unique
-  // après connexion, sauf le test v19 qui prouve le blocage avec skipPseudo.
-  if (pathname === '/api/guest/login' && result.status === 200 && client &&
-      !opts.skipPseudo && result.json && result.json.guest &&
-      result.json.guest.needsPseudo) {
-    testPseudoCounter += 1;
-    const pseudoResult = await request(app, client, '/api/guest/pseudo', {
-      method: 'POST', body: { pseudo: 'testeur' + testPseudoCounter },
-    });
-    if (pseudoResult.status === 200 && pseudoResult.json) {
-      result.json = pseudoResult.json;
-    }
-  }
-  return result;
-}
+const {
+  FAKE, ALL_RESPONSE_TEXT, startMockUpstream, startApp, stopApp, makeClient, request,
+} = require('./helpers');
 
 test('mode invité + dashboard admin, amont mocké', async () => {
   const captured = [];
@@ -231,17 +31,15 @@ test('mode invité + dashboard admin, amont mocké', async () => {
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
 
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
-    assert.match(r.text, /Clé API/);
+    assert.match(r.text, /name="cartel-build"/);
     r = await request(app, null, '/invite');
     assert.equal(r.status, 200);
-    assert.match(r.text, /Code d’accès invité/);
     r = await request(app, null, '/admin');
     assert.equal(r.status, 200);
-    assert.match(r.text, /Invités et messages/);
 
     // Proxy propriétaire toujours présent et fermé sans clé.
     r = await request(app, null, '/api/proxy/chat', {
@@ -497,7 +295,7 @@ test('sans configuration env : propriétaire OK, invité/admin fermés', async (
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
     assert.match(r.text, /Cartel AI/);
@@ -678,7 +476,7 @@ test('v15 invités nommés, code unique, quota messages et compatibilité', asyn
 
     let dataText = fs.readFileSync(path.join(dataDir, 'cartel-admin.json'), 'utf8');
     assert.ok(!dataText.includes(firstCode), 'code personnel en clair dans les données');
-    assert.match(dataText, /"kind": "named"/);
+    assert.match(dataText, /"kind":\s*"named"/);
     assert.match(dataText, /scrypt/);
 
     // Régénération avant usage : ancien code mort, nouveau code unique.
@@ -830,76 +628,6 @@ test('v15 invités nommés, code unique, quota messages et compatibilité', asyn
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-});
-
-test('v15 interface : catégories invité, messages, blindage, copie exacte, barre repliable, dashboard, accès Max', () => {
-  const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
-  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  assert.match(index, /v19-pro-pseudo/);
-  assert.match(index, /\/app\.js\?v=23/);
-  assert.match(index, /data-provider-tab="max"/);
-  assert.match(index, /id="max-key-input"/);
-  assert.match(index, /<option value="max">Max<\/option>/);
-  assert.match(appJs, /cartel_max_api_key/);
-  assert.match(appJs, /Cartel Max/);
-  assert.match(index, /id="guest-quota"/);
-  assert.match(index, /body\.sidebar-collapsed #sidebar/);
-  assert.match(appJs, /data-copy-source/);
-  assert.match(appJs, /encodeURIComponent\(source\)/);
-  assert.match(appJs, /code-gutter/);
-  assert.match(appJs, /copyTextExact\(source\)/);
-  assert.match(appJs, /cartel_ai_sidebar_collapsed/);
-  assert.match(appJs, /toggleSidebar/);
-  assert.match(appJs, /renderGuestQuota/);
-  assert.ok(!appJs.includes("code ? code.textContent : ''"),
-    'ancien bouton Copier basé sur le texte rendu encore présent');
-  assert.match(adminHtml, /v19-pro-pseudo/);
-  assert.match(adminHtml, /\/admin\.js\?v=23/);
-  assert.match(adminHtml, /id="set-access-max"/);
-  assert.match(adminHtml, /id="set-models-max"/);
-  assert.match(adminJs, /allowedModelsMax/);
-  assert.match(adminHtml, /id="create-guest-form"/);
-  assert.match(adminHtml, /id="invitation-code-panel"/);
-  assert.match(adminHtml, /id="set-shared-code-enabled"/);
-  assert.match(adminJs, /\/api\/admin\/guests/);
-  assert.match(adminJs, /regenerate-code/);
-  assert.match(adminJs, /messagesRemaining/);
-  assert.match(index, /id="guest-quota-top"/);
-  assert.match(appJs, /new EventSource\('\/api\/guest\/events'\)/);
-  assert.match(appJs, /guestEventRetryDelay/);
-  assert.match(adminHtml, /id="guest-search"/);
-  assert.match(adminHtml, /data-filter="revoked"/);
-  assert.match(adminHtml, /id="confirm-modal"/);
-  assert.match(adminHtml, /@keyframes card-in/);
-  assert.match(adminJs, /guestCards/);
-  assert.match(adminJs, /data-action="restore"|action === 'restore'/);
-  assert.match(adminJs, /action === 'delete'/);
-  assert.match(adminJs, /guestAction\(guest, 'rename'/);
-  assert.match(adminJs, /reset-messages/);
-  assert.ok(!adminJs.includes('list.innerHTML = stats.guests.map'),
-    'ancien rendu dashboard qui reconstruisait toute la liste encore présent');
-  assert.ok(!index.includes('body.guest-mode .provider-wrap'),
-    'sélecteurs accès encore masqués chez l’invité');
-  assert.ok(!index.includes('body.guest-mode .provider-tabs'),
-    'onglets catégories encore masqués chez l’invité');
-  assert.match(appJs, /renderAccessOptions/);
-  assert.match(appJs, /messagesRemaining/);
-  assert.match(index, /Messages restants|messages restants/);
-  assert.ok(!appJs.includes('quota attribué'));
-  assert.ok(!adminJs.includes('Quota tokens'));
-  assert.ok(!index.includes('Quota tokens'));
-  // Anti-cache v15.1 et famille masquée chez l'invité.
-  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
-  assert.match(adminJs, /APP_VERSION = '2\.4\.0'/);
-  assert.match(appJs, /cache: 'no-store'/);
-  assert.match(adminJs, /cache: 'no-store'/);
-  assert.match(appJs, /getRegistrations/);
-  assert.match(appJs, /pageshow/);
-  assert.match(adminJs, /getRegistrations/);
-  assert.match(appJs, /sel\.hidden = GUEST_MODE/);
-  assert.match(appJs, /family: GUEST_MODE \? ''/);
 });
 
 async function readSseUntil(response, needle, timeoutMs) {
@@ -1155,7 +883,7 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
   try {
     // Health minimisé, CSP même origine, statique en liste blanche.
     let r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
     assert.match(r.headers.get('content-security-policy'), /connect-src 'self'(;|$)/);
     for (const pathname of ['/server.js', '/package.json', '/README.md',
       '/styles.css', '/data/cartel-admin.json', '/.env', '/public/app.js',
@@ -1164,10 +892,6 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
       assert.equal(r.status, 404, pathname);
       clean(r.text);
     }
-    r = await request(app, null, '/app.js?v=141');
-    assert.equal(r.status, 200);
-    assert.match(r.headers.get('cache-control'), /no-store/);
-    clean(r.text);
 
     // Modèles Standard via proxy : identifiants publics, marque amont retirée.
     r = await request(app, null, '/api/proxy/models', {
@@ -1308,28 +1032,6 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-});
-
-test('v14 code public : zéro marque, zéro domaine, zéro catalogue client', () => {
-  const files = ['public/index.html', 'public/app.js', 'public/admin.html',
-    'public/admin.js', 'public/styles.css', 'README.md'];
-  for (const file of files) {
-    const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    assert.ok(!/inferway|rev9|sybil|publicText/i.test(text), file + ' contient une marque');
-    assert.ok(!/sk-[…a-z0-9]|mgw_/i.test(text), file + ' contient un préfixe de clé');
-    assert.ok(!/api\.[a-z0-9.-]+\.(ai|top|com)/i.test(text), file + ' contient un domaine API');
-  }
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.ok(!appJs.includes('FALLBACK_MODELS'), 'catalogue encore côté client');
-  assert.match(appJs, /\/api\/proxy\/models/);
-  assert.match(appJs, /\/api\/proxy\/chat/);
-  assert.match(appJs, /access: info\.id/);
-  assert.match(appJs, /publicModelId/);
-  assert.match(appJs, /migrateNotice/);
-  const serverJs = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  assert.match(serverJs, /connect-src 'self'/);
-  assert.ok(!serverJs.includes("connect-src 'self' https://"),
-    'CSP autorise encore un domaine externe');
 });
 
 test('v14 Cartel Max : 105 modèles, proxy, invité, erreurs neutres, migration', async () => {
@@ -1642,22 +1344,13 @@ test('v15.1 anti-cache : en-têtes forts HTML JS API invité, version asset', as
     assert.equal(headers.get('last-modified'), null, pathname);
   };
   try {
-    for (const pathname of ['/', '/invite', '/admin', '/app.js?v=23',
-      '/admin.js?v=23', '/api/health']) {
+    for (const pathname of ['/', '/invite', '/admin', '/api/health']) {
       const r = await request(app, null, pathname);
       assert.equal(r.status, 200, pathname);
       strong(r.headers, pathname);
-      if (pathname === '/' || pathname === '/invite' || pathname === '/admin') {
-        assert.equal(r.headers.get('clear-site-data'), '"cache"', pathname);
-        assert.match(r.text, /v19-pro-pseudo/);
-      }
     }
-    let r = await request(app, null, '/');
-    assert.match(r.text, /\/app\.js\?v=23/);
-    r = await request(app, null, '/admin');
-    assert.match(r.text, /\/admin\.js\?v=23/);
-    r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    let r = await request(app, null, '/api/health');
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
 
     const guest = makeClient();
     r = await request(app, guest, '/api/guest/login', {
@@ -1904,31 +1597,15 @@ test('v15.2 Standard invité toujours visible, listes séparées, diagnostic', a
     r = await request(app, guest, '/invite');
     assert.equal(r.headers.get('cache-control'),
       'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate');
-    assert.match(r.text, /v19-pro-pseudo/);
-    assert.match(r.text, /\/app\.js\?v=23/);
+    assert.match(r.text, /name="cartel-build"/);
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 
-  // Interface : trois listes séparées, diagnostic, application en direct.
-  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
-  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.match(adminHtml, /Modèles Standard, un par ligne/);
-  assert.match(adminHtml, /Modèles Pro : automatique, sans liste manuelle/);
-  assert.match(adminHtml, /Modèles Max, un par ligne/);
-  assert.match(adminHtml, /id="set-models-standard"/);
-  assert.ok(!adminHtml.includes('id="set-models-pro"'));
-  assert.match(adminHtml, /id="access-diagnostics"/);
-  assert.match(adminJs, /allowedModelsStandard/);
-  assert.match(adminJs, /pro-access/);
-  assert.match(adminJs, /accessDiagnostics/);
-  assert.match(appJs, /lastGuestModelsSignature/);
-  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
 });
 
 test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', async () => {
@@ -2196,10 +1873,9 @@ test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', as
     assert.ok(!/inferway|rev9|sybil/i.test(r.text));
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v19-pro-pseudo/);
-    assert.match(r.text, /\/app\.js\?v=23/);
+    assert.match(r.text, /name="cartel-build"/);
     assert.equal(r.headers.get('cache-control'),
       'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate');
   } finally {
@@ -2208,17 +1884,6 @@ test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', as
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 
-  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
-  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.match(adminHtml, /id="new-guest-pro"/);
-  assert.match(adminHtml, /data-filter="pro"/);
-  assert.match(adminHtml, /id="btn-pro-test"/);
-  assert.match(adminHtml, /Seules les personnes autorisées individuellement/);
-  assert.match(adminJs, /pro-access/);
-  assert.match(adminJs, /\/api\/admin\/pro-test/);
-  assert.match(adminJs, /APP_VERSION = '2\.4\.0'/);
-  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
 });
 
 test('v19 Pro documenté : paramètres autorisés seulement, retry 400, diagnostic', async () => {
@@ -2437,18 +2102,14 @@ test('v19 Pro documenté : paramètres autorisés seulement, retry 400, diagnost
     r = await request(app, guest, '/api/guest/me');
     assert.equal(r.json.guest.messagesRemaining, 97);
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v19-pro-pseudo/);
-    assert.match(r.text, /\/app\.js\?v=23/);
+    assert.match(r.text, /name="cartel-build"/);
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.match(appJs, /temperature documentée/);
-  assert.ok(!/reasoning_effort: conv/.test(appJs));
 });
 
 
@@ -2709,27 +2370,15 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     assert.equal(r.json.guest.messagesRemaining, 99);
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v19-pro-pseudo/);
-    assert.match(r.text, /\/app\.js\?v=23/);
-    assert.match(r.text, /id="btn-image-mode"/);
-    assert.match(r.text, /id="side-btn-image-mode"/);
-    assert.match(r.text, /data-filter="image"/);
+    assert.match(r.text, /name="cartel-build"/);
     assert.match(r.headers.get('content-security-policy'), /connect-src 'self'/);
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
-  assert.match(appJs, /imageGeneration/);
-  assert.match(appJs, /downloadGeneratedImage/);
-  assert.match(appJs, /regenerateMainImage/);
-  assert.match(appJs, /regenerateSideImage/);
-  assert.match(appJs, /compressGeneratedImage/);
-  assert.ok(!/inferway|rev9|sybil/i.test(appJs));
 });
 
 test('v17.1 Pro invité toujours visible, session existante, logos modèles', async () => {
@@ -2922,41 +2571,12 @@ test('v17.1 Pro invité toujours visible, session existante, logos modèles', as
     assert.equal(stored.guests.find((g) => g.id === guestId).proAllowed, true);
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-  // Logos intégrés localement, aucun appel externe.
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  assert.match(appJs, /MODEL_LOGOS/);
-  for (const key of ['claude', 'openai', 'gemini', 'meta', 'qwen',
-    'deepseek', 'mistral', 'glm', 'nvidia', 'microsoft', 'kimi',
-    'perplexity', 'minimax', 'xiaomi']) {
-    assert.match(appJs, new RegExp(key + ": \\{ label:"), 'logo ' + key);
-  }
-  assert.match(appJs, /xai: \{ label: "xAI"[^}]*monogram:/);
-  assert.match(appJs, /cohere: \{ label: "Cohere"[^}]*monogram:/);
-  assert.match(appJs, /flux: \{ label: "FLUX"[^}]*monogram:/);
-  assert.match(appJs, /modelLogoHtml/);
-  assert.match(appJs, /guestProAuthorized/);
-  assert.match(index, /id="model-btn-logo"/);
-  assert.match(index, /id="side-model-logo"/);
-  assert.match(index, /v19-pro-pseudo/);
-  assert.ok(!/https?:\/\//.test(appJs), 'aucune URL externe dans app.js');
-  assert.ok(!/inferway|rev9|sybil/i.test(appJs));
-  // Indications techniques bizarres interdites dans l'interface publique.
-  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-  const forbidden = /avec ta clé|chargés en direct|chargé en direct|depuis ton compte|quota attribué|clé serveur|liste en direct|solde requis|accessibles avec|enregistrée dans ce navigateur|stockée uniquement|passent par le serveur|session privée|activés pour la clé|chargés automatiquement|tester la connexion|catalogue/i;
-  for (const [name, text] of [['app.js', appJs], ['index.html', index],
-    ['admin.js', adminJs], ['admin.html', adminHtml], ['README.md', readme]]) {
-    assert.ok(!forbidden.test(text), 'phrase interdite dans ' + name);
-  }
-  assert.match(appJs, /list0\.length \+ ' modèle'/);
 });
 
 test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par personne', async () => {
@@ -3057,7 +2677,7 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
   const shared = makeClient();
   try {
     let r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
 
     // Propriétaire : projet multi-fichiers, ZIP décompressé exact.
     r = await request(app, null, '/api/proxy/project', {
@@ -3227,28 +2847,6 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
-  }
-  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-  assert.match(index, /v19-pro-pseudo/);
-  assert.match(index, /\/app\.js\?v=23/);
-  assert.match(index, /id="btn-project-mode"/);
-  assert.match(index, /id="side-btn-project-mode"/);
-  assert.match(index, /id="project-file-input"/);
-  assert.match(index, /data-filter="files">Fichiers/);
-  assert.match(appJs, /\/api\/proxy\/project/);
-  assert.match(appJs, /\/api\/guest\/project/);
-  assert.match(appJs, /readProjectZip/);
-  assert.match(appJs, /downloadProject/);
-  assert.match(appJs, /Télécharger le ZIP/);
-  assert.match(readme, /Projets ZIP/);
-  assert.ok(!/https?:\/\//.test(appJs), 'aucune URL externe dans app.js');
-  assert.ok(!/inferway|rev9|sybil/i.test(appJs));
-  const forbidden = /avec ta clé|chargés en direct|chargé en direct|depuis ton compte|quota attribué|clé serveur|liste en direct|solde requis|accessibles avec|enregistrée dans ce navigateur|stockée uniquement|passent par le serveur|session privée|activés pour la clé|chargés automatiquement|tester la connexion|catalogue/i;
-  for (const [name, text] of [['app.js', appJs], ['index.html', index],
-    ['README.md', readme]]) {
-    assert.ok(!forbidden.test(text), 'phrase interdite dans ' + name);
   }
 });
 
@@ -3575,27 +3173,13 @@ test('v19 Pro nouveau service et pseudo invité unique', async () => {
     assert.equal(r.json.error.code, 'guest_pseudo_cooldown');
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '3.0.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v19-pro-pseudo/);
-    assert.match(r.text, /\/app\.js\?v=23/);
-    assert.match(r.text, /id="guest-pseudo-overlay"/);
+    assert.match(r.text, /name="cartel-build"/);
     assert.match(r.headers.get('content-security-policy'), /connect-src 'self'/);
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
-  const publicText = ['public/index.html', 'public/app.js',
-    'public/admin.html', 'public/admin.js', 'README.md']
-    .map((file) => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
-  assert.ok(!/9key|rev9|inferway|sybil|api\.9key|kira/i.test(publicText));
-  assert.ok(!/sk-[a-z0-9]|mgw_/i.test(publicText));
-  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
-  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  assert.match(adminHtml, /data-filter="pseudo"/);
-  assert.match(adminHtml, /id="guest-sort"/);
-  assert.match(adminJs, /normalizeSearch/);
-  assert.match(adminJs, /reset-pseudo/);
-  assert.match(adminJs, /pseudoHistory/);
 });

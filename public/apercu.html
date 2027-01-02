@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Aperçu</title></head>
+<body>
+<script>
+// Page isolée : reçoit une seule fois le contenu à afficher, puis s'efface.
+addEventListener('message', function (event) {
+  if (event.source !== parent || !event.data || typeof event.data.html !== 'string') return;
+  document.open();
+  document.write(event.data.html);
+  document.close();
+}, { once: true });
+parent.postMessage({ type: 'apercu-pret' }, '*');
+</script>
+</body>
+</html>

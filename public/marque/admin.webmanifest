@@ -1,0 +1,29 @@
+{
+ "name": "Cartel AI",
+ "short_name": "Cartel AI",
+ "id": "/admin",
+ "start_url": "/admin",
+ "scope": "/",
+ "display": "standalone",
+ "lang": "fr",
+ "background_color": "#131722",
+ "theme_color": "#131722",
+ "icons": [
+  {
+   "src": "icone-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icone-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icone-512-plein.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
