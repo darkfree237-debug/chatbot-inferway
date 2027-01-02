@@ -14,10 +14,11 @@ const FAKE = {
   guestCode: 'initial-guest-code-123',
   newGuestCode: 'new-guest-code-456',
   standardKey: 'fake-standard-key-SECRET-123',
-  proKey: 'mgw_fake-pro-key-SECRET-456',
+  proKey: 'sk-fake-pro-key-SECRET-456',
   maxKey: 'fake-max-key-SECRET-789',
 };
 const ALL_RESPONSE_TEXT = [];
+let testPseudoCounter = 0;
 
 function startMockUpstream(captured) {
   const server = http.createServer((req, res) => {
@@ -191,7 +192,21 @@ async function request(app, client, pathname, options) {
   }
   let json = null;
   try { json = JSON.parse(text); } catch { /* HTML ou SSE */ }
-  return { status: response.status, text, json, headers: response.headers };
+  const result = { status: response.status, text, json, headers: response.headers };
+  // v19 : les anciens tests choisissent automatiquement un pseudo unique
+  // après connexion, sauf le test v19 qui prouve le blocage avec skipPseudo.
+  if (pathname === '/api/guest/login' && result.status === 200 && client &&
+      !opts.skipPseudo && result.json && result.json.guest &&
+      result.json.guest.needsPseudo) {
+    testPseudoCounter += 1;
+    const pseudoResult = await request(app, client, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'testeur' + testPseudoCounter },
+    });
+    if (pseudoResult.status === 200 && pseudoResult.json) {
+      result.json = pseudoResult.json;
+    }
+  }
+  return result;
 }
 
 test('mode invité + dashboard admin, amont mocké', async () => {
@@ -216,7 +231,7 @@ test('mode invité + dashboard admin, amont mocké', async () => {
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
 
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
@@ -482,7 +497,7 @@ test('sans configuration env : propriétaire OK, invité/admin fermés', async (
   try {
     let r = await request(app, null, '/api/health');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
     r = await request(app, null, '/');
     assert.equal(r.status, 200);
     assert.match(r.text, /Cartel AI/);
@@ -822,8 +837,8 @@ test('v15 interface : catégories invité, messages, blindage, copie exacte, bar
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
   const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
-  assert.match(index, /v18-zip/);
-  assert.match(index, /\/app\.js\?v=22/);
+  assert.match(index, /v19-pro-pseudo/);
+  assert.match(index, /\/app\.js\?v=23/);
   assert.match(index, /data-provider-tab="max"/);
   assert.match(index, /id="max-key-input"/);
   assert.match(index, /<option value="max">Max<\/option>/);
@@ -840,8 +855,8 @@ test('v15 interface : catégories invité, messages, blindage, copie exacte, bar
   assert.match(appJs, /renderGuestQuota/);
   assert.ok(!appJs.includes("code ? code.textContent : ''"),
     'ancien bouton Copier basé sur le texte rendu encore présent');
-  assert.match(adminHtml, /v18-zip/);
-  assert.match(adminHtml, /\/admin\.js\?v=22/);
+  assert.match(adminHtml, /v19-pro-pseudo/);
+  assert.match(adminHtml, /\/admin\.js\?v=23/);
   assert.match(adminHtml, /id="set-access-max"/);
   assert.match(adminHtml, /id="set-models-max"/);
   assert.match(adminJs, /allowedModelsMax/);
@@ -876,8 +891,8 @@ test('v15 interface : catégories invité, messages, blindage, copie exacte, bar
   assert.ok(!adminJs.includes('Quota tokens'));
   assert.ok(!index.includes('Quota tokens'));
   // Anti-cache v15.1 et famille masquée chez l'invité.
-  assert.match(appJs, /APP_VERSION = '2\.3\.0'/);
-  assert.match(adminJs, /APP_VERSION = '2\.3\.0'/);
+  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
+  assert.match(adminJs, /APP_VERSION = '2\.4\.0'/);
   assert.match(appJs, /cache: 'no-store'/);
   assert.match(adminJs, /cache: 'no-store'/);
   assert.match(appJs, /getRegistrations/);
@@ -1140,7 +1155,7 @@ test('v13 blindage : proxy deux accès, catalogue neutre, réponses minimisées'
   try {
     // Health minimisé, CSP même origine, statique en liste blanche.
     let r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
     assert.match(r.headers.get('content-security-policy'), /connect-src 'self'(;|$)/);
     for (const pathname of ['/server.js', '/package.json', '/README.md',
       '/styles.css', '/data/cartel-admin.json', '/.env', '/public/app.js',
@@ -1627,22 +1642,22 @@ test('v15.1 anti-cache : en-têtes forts HTML JS API invité, version asset', as
     assert.equal(headers.get('last-modified'), null, pathname);
   };
   try {
-    for (const pathname of ['/', '/invite', '/admin', '/app.js?v=22',
-      '/admin.js?v=22', '/api/health']) {
+    for (const pathname of ['/', '/invite', '/admin', '/app.js?v=23',
+      '/admin.js?v=23', '/api/health']) {
       const r = await request(app, null, pathname);
       assert.equal(r.status, 200, pathname);
       strong(r.headers, pathname);
       if (pathname === '/' || pathname === '/invite' || pathname === '/admin') {
         assert.equal(r.headers.get('clear-site-data'), '"cache"', pathname);
-        assert.match(r.text, /v18-zip/);
+        assert.match(r.text, /v19-pro-pseudo/);
       }
     }
     let r = await request(app, null, '/');
-    assert.match(r.text, /\/app\.js\?v=22/);
+    assert.match(r.text, /\/app\.js\?v=23/);
     r = await request(app, null, '/admin');
-    assert.match(r.text, /\/admin\.js\?v=22/);
+    assert.match(r.text, /\/admin\.js\?v=23/);
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
 
     const guest = makeClient();
     r = await request(app, guest, '/api/guest/login', {
@@ -1889,10 +1904,10 @@ test('v15.2 Standard invité toujours visible, listes séparées, diagnostic', a
     r = await request(app, guest, '/invite');
     assert.equal(r.headers.get('cache-control'),
       'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate');
-    assert.match(r.text, /v18-zip/);
-    assert.match(r.text, /\/app\.js\?v=22/);
+    assert.match(r.text, /v19-pro-pseudo/);
+    assert.match(r.text, /\/app\.js\?v=23/);
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
@@ -1913,7 +1928,7 @@ test('v15.2 Standard invité toujours visible, listes séparées, diagnostic', a
   assert.match(adminJs, /pro-access/);
   assert.match(adminJs, /accessDiagnostics/);
   assert.match(appJs, /lastGuestModelsSignature/);
-  assert.match(appJs, /APP_VERSION = '2\.3\.0'/);
+  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
 });
 
 test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', async () => {
@@ -1929,7 +1944,7 @@ test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', as
       captured.push({ method: req.method, url: req.url, authorization: auth,
         body: body ? JSON.parse(body) : null });
       if (req.url === '/v1/models') {
-        if (auth.includes('mgw_fake-pro')) {
+        if (auth.includes('sk-fake-pro')) {
           if (proModelsStatus !== 200) {
             res.writeHead(proModelsStatus, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { code: 'http_' + proModelsStatus,
@@ -2181,10 +2196,10 @@ test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', as
     assert.ok(!/inferway|rev9|sybil/i.test(r.text));
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v18-zip/);
-    assert.match(r.text, /\/app\.js\?v=22/);
+    assert.match(r.text, /v19-pro-pseudo/);
+    assert.match(r.text, /\/app\.js\?v=23/);
     assert.equal(r.headers.get('cache-control'),
       'no-store, no-cache, must-revalidate, max-age=0, proxy-revalidate');
   } finally {
@@ -2202,11 +2217,11 @@ test('v16 Pro complet par personne : catalogue live, refus serveur, bascule', as
   assert.match(adminHtml, /Seules les personnes autorisées individuellement/);
   assert.match(adminJs, /pro-access/);
   assert.match(adminJs, /\/api\/admin\/pro-test/);
-  assert.match(adminJs, /APP_VERSION = '2\.3\.0'/);
-  assert.match(appJs, /APP_VERSION = '2\.3\.0'/);
+  assert.match(adminJs, /APP_VERSION = '2\.4\.0'/);
+  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
 });
 
-test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic', async () => {
+test('v19 Pro documenté : paramètres autorisés seulement, retry 400, diagnostic', async () => {
   const captured = [];
   const mock = http.createServer((req, res) => {
     const chunks = [];
@@ -2217,7 +2232,7 @@ test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic'
       const body = bodyText ? JSON.parse(bodyText) : null;
       captured.push({ url: req.url, auth, body });
       if (req.url === '/v1/models') {
-        const data = auth.includes('mgw_fake-pro')
+        const data = auth.includes('sk-fake-pro')
           ? [{ id: 'Vendor/Claude-Sonnet-5.6' }, { id: 'strict-sonnet' },
             { id: 'forbidden-sonnet' }]
           : auth.includes('fake-max')
@@ -2228,9 +2243,9 @@ test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic'
         return;
       }
       if (req.url === '/v1/chat/completions') {
-        const forbidden = ['temperature', 'reasoning_effort', 'top_p',
-          'stream_options'].some((field) => field in body);
-        if (auth.includes('mgw_fake-pro') && forbidden) {
+        const forbidden = ['reasoning_effort', 'top_p']
+          .some((field) => field in body);
+        if (auth.includes('sk-fake-pro') && forbidden) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { code: 'http_400',
             message: 'unsupported parameter' } }));
@@ -2295,7 +2310,9 @@ test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic'
     assert.match(r.text, /OK strict/);
     let call = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
     assert.deepEqual(Object.keys(call.body).sort(),
-      ['max_tokens', 'messages', 'model', 'stream']);
+      ['max_tokens', 'messages', 'model', 'stream', 'stream_options', 'temperature']);
+    assert.equal(call.body.temperature, 0.7);
+    assert.deepEqual(call.body.stream_options, { include_usage: true });
     assert.equal(call.body.model, 'Vendor/Claude-Sonnet-5.6');
     assert.equal(call.body.messages.length, 256);
 
@@ -2371,7 +2388,9 @@ test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic'
     assert.equal(r.status, 200, r.text);
     call = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
     assert.deepEqual(Object.keys(call.body).sort(),
-      ['max_tokens', 'messages', 'model', 'stream']);
+      ['max_tokens', 'messages', 'model', 'stream', 'stream_options', 'temperature']);
+    assert.equal(call.body.temperature, 0.7);
+    assert.deepEqual(call.body.stream_options, { include_usage: true });
     assert.equal(call.body.model, 'Vendor/Claude-Sonnet-5.6');
     r = await request(app, guest, '/api/guest/chat', {
       method: 'POST',
@@ -2395,6 +2414,14 @@ test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic'
     assert.match(r.json.error.message, /Modèle indisponible/);
     r = await request(app, guest, '/api/guest/me');
     assert.equal(r.json.guest.messagesRemaining, 98);
+    r = await request(app, admin, '/api/admin/stats');
+    const diag = Object.fromEntries(
+      r.json.accessDiagnostics.map((d) => [d.access, d]));
+    assert.equal(diag.pro.lastFailure.status, 403);
+    assert.equal(diag.pro.lastFailure.code, 'upstream_forbidden');
+    assert.match(diag.pro.message, /Dernier échec Pro : code 403/);
+    assert.ok(!r.text.includes(FAKE.proKey));
+    assert.ok(!r.text.includes('contenu secret test'));
     const callsBeforeImage = captured.length;
     r = await request(app, guest, '/api/guest/chat', {
       method: 'POST',
@@ -2405,31 +2432,23 @@ test('v16.1 Pro strict : aucun paramètre non documenté, retry 400, diagnostic'
             url: 'data:image/png;base64,iVBORw0KGgo=' } },
         ] }] },
     });
-    assert.equal(r.status, 400, r.text);
-    assert.equal(r.json.error.code, 'pro_images_unsupported');
-    assert.equal(captured.length, callsBeforeImage);
-    r = await request(app, admin, '/api/admin/stats');
-    const diag = Object.fromEntries(
-      r.json.accessDiagnostics.map((d) => [d.access, d]));
-    assert.equal(diag.pro.lastFailure.status, 403);
-    assert.equal(diag.pro.lastFailure.code, 'upstream_forbidden');
-    assert.match(diag.pro.message, /Dernier échec Pro : code 403/);
-    assert.ok(!r.text.includes(FAKE.proKey));
-    assert.ok(!r.text.includes('contenu secret test'));
-
+    assert.equal(r.status, 200, r.text);
+    assert.equal(captured.length, callsBeforeImage + 1);
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.messagesRemaining, 97);
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v18-zip/);
-    assert.match(r.text, /\/app\.js\?v=22/);
+    assert.match(r.text, /v19-pro-pseudo/);
+    assert.match(r.text, /\/app\.js\?v=23/);
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.match(appJs, /providerOf\(conv\) !== 'pro'/);
-  assert.match(appJs, /prov !== 'pro'/);
+  assert.match(appJs, /temperature documentée/);
+  assert.ok(!/reasoning_effort: conv/.test(appJs));
 });
 
 
@@ -2458,7 +2477,7 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
           { id: 'google/nano-banana-3-4k' },
           { id: 'custom/image-live', output_modalities: ['image'],
             image_sizes: ['1024x1024', '768x1024'] },
-          { id: 'kira-3.0-image' },
+          { id: 'Vendor/Image-Pro-Test', tags: ['Image'], image_sizes: ['1024x1024'] },
           { id: 'Vendor/Text-Model', output_modalities: ['text'] },
           { id: 'Future/Image-Model', output_modalities: ['image'] },
         ] }));
@@ -2582,12 +2601,14 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     // Propriétaire Pro : modèle documenté, payload strict model+prompt.
     r = await request(app, null, '/api/proxy/image', {
       method: 'POST', headers: { Authorization: 'Bearer ' + FAKE.proKey },
-      body: { access: 'pro', model: 'cartel/kira-3.0-image', prompt: 'portrait' },
+      body: { access: 'pro', model: 'cartel/image-pro-test', prompt: 'portrait', size: '1024x1024' },
     });
     assert.equal(r.status, 200, r.text);
     call = imageCalls().at(-1);
-    assert.deepEqual(Object.keys(call.body).sort(), ['model', 'prompt']);
-    assert.equal(call.body.model, 'kira-3.0-image');
+    assert.deepEqual(Object.keys(call.body).sort(), ['model', 'n', 'prompt', 'size']);
+    assert.equal(call.body.model, 'Vendor/Image-Pro-Test');
+    assert.equal(call.body.n, 1);
+    assert.equal(call.body.size, '1024x1024');
 
     // Max : capacité live détectée mais accès fermé, aucun appel.
     const beforeMax = imageCalls().length;
@@ -2619,14 +2640,14 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     assert.equal(r.json.accesses.standard.find(
       (m) => m.id === 'cartel/image-2.1-uncensored').imageGeneration, true);
     assert.equal(r.json.accesses.pro.find(
-      (m) => m.id === 'cartel/kira-3.0-image').imageGeneration, true);
+      (m) => m.id === 'cartel/image-pro-test').imageGeneration, true);
     assert.equal(r.json.accesses.max[0].imageGeneration, true);
     assert.ok(!/inferway|rev9|sybil/i.test(r.text));
 
     // Invité autorisé Pro : succès, quota -1.
     r = await request(app, authorized, '/api/guest/image', {
       method: 'POST',
-      body: { access: 'pro', model: 'cartel/kira-3.0-image', prompt: 'paysage' },
+      body: { access: 'pro', model: 'cartel/image-pro-test', prompt: 'paysage' },
     });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.guest.messagesRemaining, 9);
@@ -2658,7 +2679,7 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     assert.equal(r.status, 503, r.text);
     r = await request(app, unauthorized, '/api/guest/image', {
       method: 'POST',
-      body: { access: 'pro', model: 'cartel/kira-3.0-image', prompt: 'interdit' },
+      body: { access: 'pro', model: 'cartel/image-pro-test', prompt: 'interdit' },
     });
     assert.equal(r.status, 403, r.text);
     assert.equal(r.json.error.code, 'guest_pro_forbidden');
@@ -2676,7 +2697,7 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     assert.equal(r.status, 200, r.text);
     r = await request(app, shared, '/api/guest/image', {
       method: 'POST',
-      body: { access: 'pro', model: 'cartel/kira-3.0-image', prompt: 'interdit' },
+      body: { access: 'pro', model: 'cartel/image-pro-test', prompt: 'interdit' },
     });
     assert.equal(r.status, 403, r.text);
     r = await request(app, shared, '/api/guest/image', {
@@ -2688,10 +2709,10 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     assert.equal(r.json.guest.messagesRemaining, 99);
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
     r = await request(app, null, '/invite');
-    assert.match(r.text, /v18-zip/);
-    assert.match(r.text, /\/app\.js\?v=22/);
+    assert.match(r.text, /v19-pro-pseudo/);
+    assert.match(r.text, /\/app\.js\?v=23/);
     assert.match(r.text, /id="btn-image-mode"/);
     assert.match(r.text, /id="side-btn-image-mode"/);
     assert.match(r.text, /data-filter="image"/);
@@ -2702,7 +2723,7 @@ test('v17 génération image : détection, propriétaire, invités, quota, Max f
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
-  assert.match(appJs, /APP_VERSION = '2\.3\.0'/);
+  assert.match(appJs, /APP_VERSION = '2\.4\.0'/);
   assert.match(appJs, /imageGeneration/);
   assert.match(appJs, /downloadGeneratedImage/);
   assert.match(appJs, /regenerateMainImage/);
@@ -2720,7 +2741,7 @@ test('v17.1 Pro invité toujours visible, session existante, logos modèles', as
       const body = Buffer.concat(chunks).toString('utf8');
       const auth = req.headers.authorization || '';
       if (req.url === '/v1/models') {
-        if (auth.includes('mgw_') && proFail) {
+        if (auth.includes('sk-fake-pro') && proFail) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: 'mock pro down' } }));
           return;
@@ -2901,7 +2922,7 @@ test('v17.1 Pro invité toujours visible, session existante, logos modèles', as
     assert.equal(stored.guests.find((g) => g.id === guestId).proAllowed, true);
 
     r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
   } finally {
     await stopApp(app);
     await new Promise((resolve) => mock.close(resolve));
@@ -2923,7 +2944,7 @@ test('v17.1 Pro invité toujours visible, session existante, logos modèles', as
   assert.match(appJs, /guestProAuthorized/);
   assert.match(index, /id="model-btn-logo"/);
   assert.match(index, /id="side-model-logo"/);
-  assert.match(index, /v18-zip/);
+  assert.match(index, /v19-pro-pseudo/);
   assert.ok(!/https?:\/\//.test(appJs), 'aucune URL externe dans app.js');
   assert.ok(!/inferway|rev9|sybil/i.test(appJs));
   // Indications techniques bizarres interdites dans l'interface publique.
@@ -3036,7 +3057,7 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
   const shared = makeClient();
   try {
     let r = await request(app, null, '/api/health');
-    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.3.0' });
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
 
     // Propriétaire : projet multi-fichiers, ZIP décompressé exact.
     r = await request(app, null, '/api/proxy/project', {
@@ -3132,7 +3153,7 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
       .find((c) => c.url === '/v1/chat/completions');
     assert.ok(proChat);
     assert.equal(proChat.payload.stream, false);
-    assert.equal(proChat.payload.temperature, undefined);
+    assert.equal(proChat.payload.temperature, 0.2);
     assert.equal(proChat.payload.reasoning_effort, undefined);
     assert.equal(proChat.payload.top_p, undefined);
 
@@ -3210,8 +3231,8 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
   const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
   const index = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-  assert.match(index, /v18-zip/);
-  assert.match(index, /\/app\.js\?v=22/);
+  assert.match(index, /v19-pro-pseudo/);
+  assert.match(index, /\/app\.js\?v=23/);
   assert.match(index, /id="btn-project-mode"/);
   assert.match(index, /id="side-btn-project-mode"/);
   assert.match(index, /id="project-file-input"/);
@@ -3221,7 +3242,7 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
   assert.match(appJs, /readProjectZip/);
   assert.match(appJs, /downloadProject/);
   assert.match(appJs, /Télécharger le ZIP/);
-  assert.match(readme, /Projets ZIP \(v18\)/);
+  assert.match(readme, /Projets ZIP/);
   assert.ok(!/https?:\/\//.test(appJs), 'aucune URL externe dans app.js');
   assert.ok(!/inferway|rev9|sybil/i.test(appJs));
   const forbidden = /avec ta clé|chargés en direct|chargé en direct|depuis ton compte|quota attribué|clé serveur|liste en direct|solde requis|accessibles avec|enregistrée dans ce navigateur|stockée uniquement|passent par le serveur|session privée|activés pour la clé|chargés automatiquement|tester la connexion|catalogue/i;
@@ -3229,4 +3250,352 @@ test('v18 projets ZIP : génération, modification, sécurité, quota, Pro par p
     ['README.md', readme]]) {
     assert.ok(!forbidden.test(text), 'phrase interdite dans ' + name);
   }
+});
+
+test('v19 Pro nouveau service et pseudo invité unique', async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  const captured = [];
+  const errorCounts = new Map();
+  const mock = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const auth = req.headers.authorization || '';
+      const bodyText = Buffer.concat(chunks).toString('utf8');
+      const body = bodyText ? JSON.parse(bodyText) : null;
+      captured.push({ url: req.url, auth, body });
+      if (req.url === '/v1/models') {
+        let data;
+        if (auth.includes('sk-free-test')) {
+          data = [{ id: 'gpt-6.2-sol', tags: ['Text'] }];
+        } else if (auth.includes('sk-fake-pro')) {
+          data = [
+            { id: 'gpt-6.2-sol', tags: ['Text'] },
+            { id: 'Vendor/Text-Pro', tags: ['Text'] },
+            { id: 'Vendor/Image-Pro-Test', tags: ['Image'],
+              image_sizes: ['1024x1024'] },
+            { id: 'forbidden-pro', tags: ['Text'] },
+            { id: 'error-429-pro', tags: ['Text'] },
+            { id: 'error-500-pro', tags: ['Text'] },
+          ];
+        } else if (auth.includes('fake-max')) {
+          data = [{ id: 'zai-org/GLM-5.3-Flash' }];
+        } else {
+          data = [{ id: 'qwen/qwen4-35b-a3b-uncensored' }];
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        if (auth.includes('sk-free-test') && body.model !== 'gpt-6.2-sol') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'free_token_model_not_allowed',
+            message: '9key https://api.9key.cc/v1 sk-fakeleak123' } }));
+          return;
+        }
+        if (body.model === 'forbidden-pro') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'model_not_allowed',
+            message: '9key https://api.9key.cc/v1' } }));
+          return;
+        }
+        const errorMatch = /^error-(429|500)-pro$/.exec(body.model || '');
+        if (errorMatch) {
+          const count = (errorCounts.get(body.model) || 0) + 1;
+          errorCounts.set(body.model, count);
+          if (count === 1) {
+            res.writeHead(Number(errorMatch[1]), {
+              'Content-Type': 'application/json', 'Retry-After': '0',
+            });
+            res.end(JSON.stringify({ error: { message: '9key temporaire' } }));
+            return;
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: ' + JSON.stringify({
+          model: body.model,
+          choices: [{ delta: { content: 'OK v19' } }],
+          usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+        }) + '\n\ndata: [DONE]\n\n');
+        return;
+      }
+      if (req.url === '/v1/images/generations') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ b64_json: png }] }));
+        return;
+      }
+      res.writeHead(404); res.end('{}');
+    });
+  });
+  await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartel-v19-test-'));
+  const oldGuest = (id, name, createdAt, extra) => Object.assign({
+    id, kind: 'named', name, proAllowed: false, messageQuota: 100,
+    messagesUsed: 0, codeStatus: 'used', codeHash: null, sessionHash: null,
+    createdAt, lastSeenAt: createdAt, expiresAt: null,
+    usage: { date: '2027-01-02', count: 0, tokens: 0 }, totalMessages: 0,
+  }, extra || {});
+  fs.writeFileSync(path.join(dataDir, 'cartel-admin.json'), JSON.stringify({
+    version: 6,
+    settings: {
+      allowedAccess: { standard: true, pro: true, max: true },
+      allowedModelsStandard: ['cartel/qwen4-35b-a3b-uncensored'],
+      allowedModelsMax: ['cartel/glm-5.3-flash'],
+      dailyPerGuest: 100, dailyGlobal: 1000, maxConcurrent: 5,
+      maxGuests: 35,
+    },
+    guestCodeHash: null,
+    guests: [
+      oldGuest('old-amina-1', 'Amina', 1000),
+      oldGuest('old-amina-2', 'Amina', 2000,
+        { messageQuota: 77, messagesUsed: 3, totalMessages: 3 }),
+      oldGuest('old-elise', 'Élise', 3000),
+    ],
+    usage: { date: '2027-01-02', count: 0, tokens: 0 },
+  }));
+  const app = await startApp({
+    CARTEL_DATA_DIR: dataDir,
+    CARTEL_TEST_MODE: '1',
+    CARTEL_TEST_UPSTREAM_URL: 'http://127.0.0.1:' + mock.address().port + '/v1',
+    CARTEL_ADMIN_PASSWORD: FAKE.adminPassword,
+    CARTEL_SESSION_SECRET: FAKE.sessionSecret,
+    CARTEL_GUEST_CODE: FAKE.guestCode,
+    CARTEL_STANDARD_API_KEY: FAKE.standardKey,
+    CARTEL_PRO_API_KEY: FAKE.proKey,
+    CARTEL_MAX_API_KEY: FAKE.maxKey,
+  });
+  try {
+    const admin = makeClient();
+    let r = await request(app, admin, '/api/admin/login', {
+      method: 'POST', body: { password: FAKE.adminPassword },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, admin, '/api/admin/stats');
+    const byId = Object.fromEntries(r.json.guests.map((g) => [g.id, g]));
+    assert.equal(byId['old-amina-1'].pseudo, 'Amina');
+    assert.equal(byId['old-amina-2'].pseudo, null);
+    assert.equal(byId['old-amina-2'].needsPseudo, true);
+    assert.equal(byId['old-amina-2'].messagesRemaining, 74);
+    assert.equal(byId['old-elise'].pseudo, 'Élise');
+    assert.ok(byId['old-elise'].pseudoHistory.some((h) => h.by === 'migration'));
+
+    // Admin peut donner un pseudo au doublon migré.
+    r = await request(app, admin, '/api/admin/guests/old-amina-2/pseudo', {
+      method: 'POST', body: { pseudo: 'Amina2' },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guests.find((g) => g.id === 'old-amina-2').pseudo, 'Amina2');
+
+    // Nouveau nommé Pro : pseudo obligatoire avant toute génération.
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST',
+      body: { name: 'Nouveau', messageQuota: 10, proAllowed: true },
+    });
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.json.guest.pseudo, null);
+    assert.equal(r.json.guest.needsPseudo, true);
+    const guestId = r.json.guest.id;
+    const guest = makeClient();
+    r = await request(app, guest, '/api/guest/login', {
+      method: 'POST', body: { code: r.json.invitationCode }, skipPseudo: true,
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.needsPseudo, true);
+    for (const [pathname, body] of [
+      ['/api/guest/chat', { access: 'pro', model: 'cartel/text-pro',
+        messages: [{ role: 'user', content: 'salut' }], stream: true }],
+      ['/api/guest/image', { access: 'pro', model: 'cartel/image-pro-test',
+        prompt: 'portrait', size: '1024x1024' }],
+      ['/api/guest/project', { access: 'pro', model: 'cartel/text-pro',
+        prompt: 'projet' }],
+    ]) {
+      r = await request(app, guest, pathname, { method: 'POST', body });
+      assert.equal(r.status, 409, pathname + ' ' + r.text);
+      assert.equal(r.json.error.code, 'guest_pseudo_required');
+    }
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.messagesRemaining, 10);
+
+    // Unicité casse et accents ignorés, suggestions libres.
+    r = await request(app, guest, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'elise' },
+    });
+    assert.equal(r.status, 409, r.text);
+    assert.equal(r.json.error.code, 'guest_pseudo_taken');
+    assert.ok(r.json.suggestions.length >= 1);
+    r = await request(app, guest, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'Nouveau237' },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.pseudo, 'Nouveau237');
+    assert.equal(r.json.guest.needsPseudo, false);
+
+    // Code commun : même obligation, doublon refusé.
+    const shared = makeClient();
+    r = await request(app, shared, '/api/guest/login', {
+      method: 'POST', body: { code: FAKE.guestCode }, skipPseudo: true,
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.needsPseudo, true);
+    r = await request(app, shared, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'nouveau237' },
+    });
+    assert.equal(r.status, 409, r.text);
+    assert.ok(r.json.suggestions.includes('nouveau2372'));
+    r = await request(app, shared, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'Shared237' },
+    });
+    assert.equal(r.status, 200, r.text);
+
+    // Pro autorisé : chat et image taguée, quota -1 chacun.
+    r = await request(app, guest, '/api/guest/models');
+    assert.equal(r.json.accesses.pro.find(
+      (m) => m.id === 'cartel/image-pro-test').imageGeneration, true);
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: { access: 'pro', model: 'cartel/text-pro', stream: true,
+        temperature: 0.4, reasoning_effort: 'low', top_p: 0.9,
+        messages: [{ role: 'user', content: 'salut' }] },
+    });
+    assert.equal(r.status, 200, r.text);
+    let call = captured.filter((c) => c.url === '/v1/chat/completions').at(-1);
+    assert.equal(call.body.model, 'Vendor/Text-Pro');
+    assert.equal(call.body.temperature, 0.4);
+    assert.deepEqual(call.body.stream_options, { include_usage: true });
+    assert.ok(!('reasoning_effort' in call.body));
+    assert.ok(!('top_p' in call.body));
+    r = await request(app, guest, '/api/guest/image', {
+      method: 'POST',
+      body: { access: 'pro', model: 'cartel/image-pro-test',
+        prompt: 'portrait', size: '1024x1024' },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.guest.messagesRemaining, 8);
+    call = captured.filter((c) => c.url === '/v1/images/generations').at(-1);
+    assert.deepEqual(call.body, { model: 'Vendor/Image-Pro-Test',
+      prompt: 'portrait', n: 1, size: '1024x1024' });
+
+    // Non autorisé Pro : refus serveur, quota intact.
+    r = await request(app, admin, '/api/admin/guests', {
+      method: 'POST',
+      body: { name: 'Sans Pro', messageQuota: 10, proAllowed: false },
+    });
+    const sansPro = makeClient();
+    r = await request(app, sansPro, '/api/guest/login', {
+      method: 'POST', body: { code: r.json.invitationCode },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, sansPro, '/api/guest/chat', {
+      method: 'POST',
+      body: { access: 'pro', model: 'cartel/text-pro', stream: true,
+        messages: [{ role: 'user', content: 'interdit' }] },
+    });
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.error.code, 'guest_pro_forbidden');
+    r = await request(app, sansPro, '/api/guest/me');
+    assert.equal(r.json.guest.messagesRemaining, 10);
+
+    // Propriétaire : catalogue, retry erreurs temporaires, clé gratuite.
+    const ownerPro = { Authorization: 'Bearer ' + FAKE.proKey };
+    r = await request(app, null, '/api/proxy/models', {
+      method: 'POST', headers: ownerPro, body: { access: 'pro' },
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.ok(r.json.data.some((m) => m.id === 'cartel/gpt-6.2-sol'));
+    assert.ok(!/9key|api\.9key/i.test(r.text));
+    for (const model of ['cartel/error-429-pro', 'cartel/error-500-pro']) {
+      r = await request(app, null, '/api/proxy/chat', {
+        method: 'POST', headers: ownerPro,
+        body: { access: 'pro', model, stream: true,
+          messages: [{ role: 'user', content: 'retry' }] },
+      });
+      assert.equal(r.status, 200, model + ' ' + r.text);
+      assert.match(r.text, /OK v19/);
+    }
+    const freeHeaders = { Authorization: 'Bearer sk-free-test' };
+    r = await request(app, null, '/api/proxy/models', {
+      method: 'POST', headers: freeHeaders, body: { access: 'pro' },
+    });
+    assert.deepEqual(r.json.data.map((m) => m.id), ['cartel/gpt-6.2-sol']);
+    const imageCallsBefore = captured.filter(
+      (c) => c.url === '/v1/images/generations').length;
+    r = await request(app, null, '/api/proxy/image', {
+      method: 'POST', headers: freeHeaders,
+      body: { access: 'pro', model: 'cartel/image-pro-test',
+        prompt: 'portrait', size: '1024x1024' },
+    });
+    assert.equal(r.status, 400, r.text);
+    assert.equal(captured.filter(
+      (c) => c.url === '/v1/images/generations').length, imageCallsBefore);
+    r = await request(app, null, '/api/proxy/chat', {
+      method: 'POST', headers: freeHeaders,
+      body: { access: 'pro', model: 'cartel/text-pro', stream: true,
+        messages: [{ role: 'user', content: 'autre modèle' }] },
+    });
+    assert.equal(r.status, 400, r.text);
+    assert.equal(r.json.error.code, 'unknown_model');
+    assert.ok(!/9key|api\.9key|sk-/i.test(r.text));
+
+    // Dashboard : renommer, historique, réinitialiser, rechoix immédiat.
+    r = await request(app, admin, '/api/admin/guests/' + guestId + '/pseudo', {
+      method: 'POST', body: { pseudo: 'Renomme237' },
+    });
+    assert.equal(r.status, 200, r.text);
+    let guestStats = r.json.guests.find((g) => g.id === guestId);
+    assert.equal(guestStats.pseudo, 'Renomme237');
+    assert.ok(guestStats.pseudoHistory.some((h) => h.pseudo === 'Nouveau237'));
+    assert.ok(guestStats.pseudoHistory.some((h) => h.pseudo === 'Renomme237'));
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.pseudo, 'Renomme237');
+    r = await request(app, admin,
+      '/api/admin/guests/' + guestId + '/reset-pseudo',
+      { method: 'POST', body: {} });
+    assert.equal(r.status, 200, r.text);
+    guestStats = r.json.guests.find((g) => g.id === guestId);
+    assert.equal(guestStats.needsPseudo, true);
+    assert.ok(guestStats.pseudoHistory.length >= 2);
+    r = await request(app, guest, '/api/guest/chat', {
+      method: 'POST',
+      body: { access: 'pro', model: 'cartel/text-pro', stream: true,
+        messages: [{ role: 'user', content: 'bloqué' }] },
+    });
+    assert.equal(r.status, 409, r.text);
+    r = await request(app, guest, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'Final237' },
+    });
+    assert.equal(r.status, 200, r.text);
+    r = await request(app, guest, '/api/guest/me');
+    assert.equal(r.json.guest.messagesRemaining, 8);
+    // Changement volontaire suivant : anti-abus 30 jours.
+    r = await request(app, guest, '/api/guest/pseudo', {
+      method: 'POST', body: { pseudo: 'Autre237' },
+    });
+    assert.equal(r.status, 429, r.text);
+    assert.equal(r.json.error.code, 'guest_pseudo_cooldown');
+
+    r = await request(app, null, '/api/health');
+    assert.deepEqual(r.json, { ok: true, app: 'cartel-ai', version: '2.4.0' });
+    r = await request(app, null, '/invite');
+    assert.match(r.text, /v19-pro-pseudo/);
+    assert.match(r.text, /\/app\.js\?v=23/);
+    assert.match(r.text, /id="guest-pseudo-overlay"/);
+    assert.match(r.headers.get('content-security-policy'), /connect-src 'self'/);
+  } finally {
+    await stopApp(app);
+    await new Promise((resolve) => mock.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  const publicText = ['public/index.html', 'public/app.js',
+    'public/admin.html', 'public/admin.js', 'README.md']
+    .map((file) => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
+  assert.ok(!/9key|rev9|inferway|sybil|api\.9key|kira/i.test(publicText));
+  assert.ok(!/sk-[a-z0-9]|mgw_/i.test(publicText));
+  const adminHtml = fs.readFileSync(path.join(ROOT, 'public', 'admin.html'), 'utf8');
+  const adminJs = fs.readFileSync(path.join(ROOT, 'public', 'admin.js'), 'utf8');
+  assert.match(adminHtml, /data-filter="pseudo"/);
+  assert.match(adminHtml, /id="guest-sort"/);
+  assert.match(adminJs, /normalizeSearch/);
+  assert.match(adminJs, /reset-pseudo/);
+  assert.match(adminJs, /pseudoHistory/);
 });
